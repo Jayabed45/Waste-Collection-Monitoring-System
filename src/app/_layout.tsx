@@ -1,18 +1,22 @@
-import { DarkTheme, DefaultTheme, ThemeProvider } from 'expo-router';
-import * as SplashScreen from 'expo-splash-screen';
-import { useColorScheme } from 'react-native';
+import { Stack } from 'expo-router';
+import { AdminSessionProvider, useAdminSession } from '@/admin/auth/AdminSession';
+import { useCallback, useState } from 'react';
 
-import { AnimatedSplashOverlay } from '@/components/animated-icon';
-import AppTabs from '@/components/app-tabs';
+import { StartupScreen } from '@/features/startup/StartupScreen';
 
-SplashScreen.preventAutoHideAsync();
+export default function RootLayout() {
+  return <AdminSessionProvider><AppNavigator /></AdminSessionProvider>;
+}
 
-export default function TabLayout() {
-  const colorScheme = useColorScheme();
+function AppNavigator() {
+  const { ready, signedIn } = useAdminSession();
+  const [loading, setLoading] = useState(true);
+  const finish = useCallback(() => setLoading(false), []);
+  if (loading || !ready) return <StartupScreen onFinish={finish} />;
   return (
-    <ThemeProvider value={colorScheme === 'dark' ? DarkTheme : DefaultTheme}>
-      <AnimatedSplashOverlay />
-      <AppTabs />
-    </ThemeProvider>
+    <Stack screenOptions={{ headerShown: false }}>
+      <Stack.Protected guard={!signedIn}><Stack.Screen name="index" /></Stack.Protected>
+      <Stack.Protected guard={signedIn}><Stack.Screen name="admin" /></Stack.Protected>
+    </Stack>
   );
 }
