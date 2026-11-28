@@ -1,7 +1,7 @@
 export const adminTabs = [
-  { label: 'Dashboard', href: '/admin/index' },
+  { label: 'Dashboard',   href: '/admin' },
   { label: 'Collections', href: '/admin/collections' },
-  { label: 'Routes', href: '/admin/routes' },
-  { label: 'Residents', href: '/admin/residents' },
-  { label: 'Reports', href: '/admin/reports' },
+  { label: 'Manage',      href: '/admin/manage' },
+  { label: 'Residents',   href: '/admin/residents' },
+  { label: 'Reports',     href: '/admin/reports' },
 ] as const;

@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "913140418225",
+    "project_id": "waste-collection-system-f6bed",
+    "storage_bucket": "waste-collection-system-f6bed.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:913140418225:android:9b5ea0b72bd4753cb08490",
+        "android_client_info": {
+          "package_name": "com.wastecollection.mobile"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAp2vFIAWxg--plMU8v91hrXrUgDcK1lFc"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

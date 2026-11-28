@@ -1,4 +1,5 @@
 import { Image } from 'expo-image';
+import { router } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { type ComponentRef, useRef, useState } from 'react';
 import { KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
@@ -78,7 +79,7 @@ export default function LoginScreen() {
                   <Text style={[styles.check, form.remember && styles.checked]}>{form.remember ? '✓' : ''}</Text>
                   <Text style={styles.small}>Remember me</Text>
                 </Pressable>
-                <Pressable accessibilityRole="button" onPress={() => form.setMessage('Password recovery is unavailable until an authentication service is connected.')} style={styles.linkButton}>
+                <Pressable accessibilityRole="button" onPress={form.resetPassword} style={styles.linkButton}>
                   <Text style={styles.link}>Forgot password?</Text>
                 </Pressable>
               </Animated.View>
@@ -91,7 +92,7 @@ export default function LoginScreen() {
               </Animated.View>
               <Animated.View entering={entrance.footer} style={styles.footer}>
                 <Text style={styles.small}>Don&apos;t have an account?</Text>
-                <Pressable accessibilityRole="button" style={styles.linkButton} onPress={() => form.setMessage('Account creation is unavailable until an authentication service is connected.')}>
+                <Pressable accessibilityRole="button" style={styles.linkButton} onPress={() => router.push('/register')}>
                   <Text style={styles.link}>Create account</Text>
                 </Pressable>
               </Animated.View>

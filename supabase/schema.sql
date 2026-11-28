@@ -1,0 +1,326 @@
+-- Run once in the SQL Editor of a fresh Supabase project.
+begin;
+create schema if not exists extensions;
+create extension if not exists postgis with schema extensions;
+grant usage on schema extensions to authenticated;
+set local search_path = public, extensions, pg_catalog;
+create schema if not exists app_private;
+revoke all on schema app_private from public, anon;
+grant usage on schema app_private to authenticated;
+create type public.user_role as enum ('admin', 'resident', 'collector');
+create type public.account_status as enum ('pending', 'active', 'inactive', 'suspended');
+create type public.truck_status as enum ('available', 'maintenance', 'retired');
+create type public.schedule_status as enum ('scheduled', 'cancelled', 'completed');
+create type public.trip_status as enum ('active', 'paused', 'completed', 'cancelled');
+create type public.log_status as enum ('collected', 'missed', 'skipped');
+create type public.delivery_status as enum ('queued', 'submitted', 'delivered', 'failed');
+create type public.report_status as enum ('open', 'reviewing', 'resolved', 'closed');
+
+create table public.profiles (
+  id uuid primary key references auth.users(id) on delete cascade,
+  full_name text not null default '', phone_number text, avatar_url text,
+  role public.user_role not null default 'resident',
+  status public.account_status not null default 'pending',
+  created_at timestamptz not null default now(), updated_at timestamptz not null default now()
+);
+
+create function app_private.init_profile() returns trigger language plpgsql security definer
+set search_path = '' as $$
+begin
+  insert into public.profiles(id,full_name) values(new.id,coalesce(new.raw_user_meta_data->>'full_name',''));
+  return new;
+end $$;
+create trigger create_waste_profile after insert on auth.users for each row execute function app_private.init_profile();
+insert into public.profiles(id,full_name) select id,coalesce(raw_user_meta_data->>'full_name','') from auth.users on conflict(id) do nothing;
+create view public.admin_users with (security_invoker=true) as
+select id as user_id from public.profiles where role='admin' and status='active' and id=(select auth.uid());
+
+create table public.areas (
+  id uuid primary key default gen_random_uuid(), name text not null unique check(trim(name)<>''), description text,
+  boundary extensions.geometry(MultiPolygon,4326) not null check(extensions.st_isvalid(boundary) and not extensions.st_isempty(boundary)),
+  is_active boolean not null default true, created_at timestamptz not null default now()
+);
+create table public.residences (
+  id uuid primary key default gen_random_uuid(), resident_id uuid not null unique references public.profiles(id) on delete cascade,
+  area_id uuid not null references public.areas(id), address text not null check(trim(address)<>''),
+  latitude double precision not null check (latitude between -90 and 90),
+  longitude double precision not null check (longitude between -180 and 180),
+  location extensions.geography(Point,4326) generated always as
+    (extensions.st_setsrid(extensions.st_makepoint(longitude,latitude),4326)::extensions.geography) stored, created_at timestamptz not null default now(), updated_at timestamptz not null default now()
+);
+create table public.trucks (
+  id uuid primary key default gen_random_uuid(), truck_number text not null unique check(trim(truck_number)<>''), plate_number text not null unique check(trim(plate_number)<>''),
+  capacity_kg numeric not null check(capacity_kg>0 and capacity_kg<'Infinity'::numeric),
+  status public.truck_status not null default 'available', created_at timestamptz not null default now(), updated_at timestamptz not null default now()
+);
+
+create table public.routes (
+  id uuid primary key default gen_random_uuid(),
+  area_id uuid not null references public.areas(id),
+  route_name text not null check(trim(route_name)<>''),
+  route_path extensions.geometry(LineString,4326),
+  is_active boolean not null default true,
+  created_at timestamptz not null default now()
+);
+create table public.schedules (
+  id uuid primary key default gen_random_uuid(), route_id uuid not null references public.routes(id), collection_date date not null,
+  start_time time not null, end_time time not null check(end_time>start_time), waste_type text not null check(trim(waste_type)<>''),
+  status public.schedule_status not null default 'scheduled', created_by uuid not null references public.profiles(id),
+  created_at timestamptz not null default now(), unique(route_id,collection_date,start_time)
+);
+create table public.assignments (
+  id uuid primary key default gen_random_uuid(), collector_id uuid not null references public.profiles(id), truck_id uuid not null references public.trucks(id),
+  schedule_id uuid not null references public.schedules(id), assigned_by uuid not null references public.profiles(id),
+  assigned_at timestamptz not null default now(), unique(schedule_id,collector_id), unique(schedule_id,truck_id),
+  unique(id,collector_id,truck_id)
+);
+create table public.collection_trips (
+  id uuid primary key default gen_random_uuid(), assignment_id uuid not null unique, collector_id uuid not null, truck_id uuid not null,
+  foreign key(assignment_id,collector_id,truck_id) references public.assignments(id,collector_id,truck_id),
+  started_at timestamptz not null default now(), ended_at timestamptz, status public.trip_status not null default 'active',
+  check((status in ('completed','cancelled')) = (ended_at is not null)), check(ended_at>=started_at), unique(id,truck_id)
+);
+create unique index one_open_trip_per_truck on public.collection_trips(truck_id) where ended_at is null;
+create unique index one_open_trip_per_collector on public.collection_trips(collector_id) where ended_at is null;
+create table public.truck_locations (
+  truck_id uuid primary key references public.trucks(id), trip_id uuid not null,
+  foreign key(trip_id,truck_id) references public.collection_trips(id,truck_id),
+  latitude double precision not null check (latitude between -90 and 90),
+  longitude double precision not null check (longitude between -180 and 180),
+  location extensions.geography(Point,4326) generated always as
+    (extensions.st_setsrid(extensions.st_makepoint(longitude,latitude),4326)::extensions.geography) stored, speed double precision check(speed>=0 and speed<'Infinity'), heading double precision check(heading>=0 and heading<360),
+  accuracy double precision not null check(accuracy between 0 and 100), updated_at timestamptz not null
+);
+create table public.collection_logs (
+  id uuid primary key default gen_random_uuid(), trip_id uuid not null references public.collection_trips(id), residence_id uuid not null references public.residences(id),
+  status public.log_status not null, remarks text, collected_at timestamptz not null default now(), unique(trip_id,residence_id)
+);
+create table public.push_tokens (
+  id uuid primary key default gen_random_uuid(), user_id uuid not null references public.profiles(id) on delete cascade,
+  expo_push_token text not null unique check(trim(expo_push_token)<>''), platform text not null check(platform in ('android','ios')),
+  is_active boolean not null default true, created_at timestamptz not null default now(), updated_at timestamptz not null default now()
+);
+create table public.notifications (
+  id uuid primary key default gen_random_uuid(), user_id uuid not null references public.profiles(id) on delete cascade, trip_id uuid references public.collection_trips(id),
+  title text not null, message text not null, type text not null, delivery_status public.delivery_status not null default 'queued',
+  is_read boolean not null default false, sent_at timestamptz, created_at timestamptz not null default now(), check(type<>'proximity' or trip_id is not null)
+);
+create unique index one_proximity_notice on public.notifications(user_id,trip_id) where type='proximity';
+create table public.reports (
+  id uuid primary key default gen_random_uuid(), reported_by uuid not null default auth.uid() references public.profiles(id), category text not null check(trim(category)<>''),
+  description text not null check(trim(description)<>''), image_url text, status public.report_status not null default 'open',
+  resolved_by uuid references public.profiles(id), created_at timestamptz not null default now(), updated_at timestamptz not null default now()
+);
+create table public.announcements (
+  id uuid primary key default gen_random_uuid(), title text not null check(trim(title)<>''), content text not null check(trim(content)<>''), created_by uuid not null references public.profiles(id),
+  published_at timestamptz, is_published boolean not null default false, created_at timestamptz not null default now(), check(not is_published or published_at is not null)
+);
+
+create function app_private.touch_updated_at() returns trigger language plpgsql set search_path='' as $$
+begin new.updated_at=now(); return new; end $$;
+create trigger touch_profiles before update on public.profiles for each row execute function app_private.touch_updated_at();
+create trigger touch_residences before update on public.residences for each row execute function app_private.touch_updated_at();
+create trigger touch_trucks before update on public.trucks for each row execute function app_private.touch_updated_at();
+create trigger touch_push_tokens before update on public.push_tokens for each row execute function app_private.touch_updated_at();
+create trigger touch_reports before update on public.reports for each row execute function app_private.touch_updated_at();
+create index areas_boundary_gist on public.areas using gist(boundary);
+create index routes_route_path_gist on public.routes using gist(route_path);
+create index residences_location_gist on public.residences using gist(location);
+create index truck_locations_location_gist on public.truck_locations using gist(location);
+create index residences_area_id_idx on public.residences(area_id);
+create index routes_area_id_idx on public.routes(area_id);
+create index schedules_collection_date_idx on public.schedules(collection_date);
+create index schedules_created_by_idx on public.schedules(created_by);
+create index assignments_collector_id_idx on public.assignments(collector_id);
+create index assignments_truck_id_idx on public.assignments(truck_id);
+create index assignments_assigned_by_idx on public.assignments(assigned_by);
+create index collection_trips_collector_id_idx on public.collection_trips(collector_id);
+create index collection_trips_truck_id_idx on public.collection_trips(truck_id);
+create index truck_locations_trip_id_idx on public.truck_locations(trip_id);
+create index collection_logs_residence_id_idx on public.collection_logs(residence_id);
+create index notifications_user_id_idx on public.notifications(user_id);
+create index notifications_trip_id_idx on public.notifications(trip_id);
+create index push_tokens_user_id_idx on public.push_tokens(user_id);
+create index reports_reported_by_idx on public.reports(reported_by);
+create index reports_resolved_by_idx on public.reports(resolved_by);
+create index announcements_created_by_idx on public.announcements(created_by);
+alter table public.profiles enable row level security;
+alter table public.areas enable row level security;
+alter table public.residences enable row level security;
+alter table public.trucks enable row level security;
+alter table public.routes enable row level security;
+alter table public.schedules enable row level security;
+alter table public.assignments enable row level security;
+alter table public.collection_trips enable row level security;
+alter table public.truck_locations enable row level security;
+alter table public.collection_logs enable row level security;
+alter table public.push_tokens enable row level security;
+alter table public.notifications enable row level security;
+alter table public.reports enable row level security;
+alter table public.announcements enable row level security;
+revoke all on public.profiles, public.areas, public.residences, public.trucks, public.routes, public.schedules, public.assignments, public.collection_trips, public.truck_locations, public.collection_logs, public.push_tokens, public.notifications, public.reports, public.announcements, public.admin_users from public, anon, authenticated;
+revoke all on all functions in schema app_private from public, anon, authenticated;
+
+-- These lookups run with a fixed search path, bind the caller to auth.uid(),
+-- and avoid recursive policies between profiles, residences and assignments.
+create function app_private.active_role() returns public.user_role language sql stable security definer set search_path='' as $$
+ select role from public.profiles where id=(select auth.uid()) and status='active'
+$$;
+create function app_private.can_read_area(target uuid) returns boolean language sql stable security definer set search_path='' as $$
+ select case app_private.active_role()
+ when 'admin' then true
+ when 'resident' then exists(select from public.residences where resident_id=auth.uid() and area_id=target)
+ when 'collector' then exists(select from public.assignments a join public.schedules s on s.id=a.schedule_id
+ join public.routes r on r.id=s.route_id where a.collector_id=auth.uid() and r.area_id=target)
+ else false end
+$$;
+create function app_private.can_read_schedule(target uuid) returns boolean language sql stable security definer set search_path='' as $$
+ select case app_private.active_role()
+ when 'admin' then true
+ when 'collector' then exists(select from public.assignments where collector_id=auth.uid() and schedule_id=target)
+ when 'resident' then exists(select from public.schedules s join public.routes r on r.id=s.route_id
+ join public.residences h on h.area_id=r.area_id where s.id=target and h.resident_id=auth.uid())
+ else false end
+$$;
+create function app_private.can_read_live_trip(target uuid) returns boolean language sql stable security definer set search_path='' as $$
+ select exists(select from public.collection_trips t join public.assignments a on a.id=t.assignment_id
+ where t.id=target and t.status='active' and app_private.can_read_schedule(a.schedule_id))
+$$;
+
+-- Enforce invariants even for server-side writes.
+create function app_private.validate_residence() returns trigger language plpgsql security definer set search_path='' as $$
+begin
+ if not exists(select from public.profiles where id=new.resident_id and role='resident') or
+ not exists(select from public.areas where id=new.area_id and is_active and
+ extensions.st_covers(boundary,extensions.st_setsrid(extensions.st_makepoint(new.longitude,new.latitude),4326))) then
+   raise exception 'Residence requires a resident and coordinates within an active service area' using errcode='23514';
+ end if;
+ return new;
+end $$;
+create trigger validate_residence before insert or update on public.residences for each row execute function app_private.validate_residence();
+
+create function app_private.validate_assignment() returns trigger language plpgsql security definer set search_path='' as $$
+begin
+ if not exists(select from public.profiles where id=new.collector_id and role='collector' and status='active') then
+  raise exception 'Assignment requires an active collector' using errcode='23514';
+ end if;
+ return new;
+end $$;
+create trigger validate_assignment before insert or update on public.assignments for each row execute function app_private.validate_assignment();
+
+create function app_private.validate_location() returns trigger language plpgsql security definer set search_path='' as $$
+begin
+ perform 1 from public.collection_trips where id=new.trip_id and truck_id=new.truck_id and status='active'
+ and started_at<=new.updated_at for share;
+ if not found or new.updated_at>clock_timestamp()+interval '30 seconds' or
+ (tg_op='UPDATE' and new.updated_at<=old.updated_at) then
+  raise exception 'Inactive trip or invalid sample timestamp' using errcode='23514';
+ end if;
+ return new;
+end $$;
+create trigger validate_location before insert or update on public.truck_locations for each row execute function app_private.validate_location();
+
+grant select on public.admin_users to authenticated;
+grant select on public.profiles,public.areas,public.residences,public.trucks,public.routes,public.schedules,public.assignments,public.collection_trips,public.truck_locations,public.collection_logs,public.push_tokens,public.notifications,public.reports,public.announcements to authenticated;
+
+create policy profile_read on public.profiles for select to authenticated using
+ (id=(select auth.uid()) or (select app_private.active_role())='admin');
+grant update(full_name,phone_number,avatar_url) on public.profiles to authenticated;
+create policy profile_edit on public.profiles for update to authenticated using
+ (id=(select auth.uid()) and (select app_private.active_role()) is not null);
+
+
+grant insert,update,delete on public.areas to authenticated;
+create policy admin_manage on public.areas for all to authenticated using ((select app_private.active_role())='admin')
+ with check ((select app_private.active_role())='admin');
+grant insert,update,delete on public.trucks to authenticated;
+create policy admin_manage on public.trucks for all to authenticated using ((select app_private.active_role())='admin')
+ with check ((select app_private.active_role())='admin');
+grant insert,update,delete on public.routes to authenticated;
+create policy admin_manage on public.routes for all to authenticated using ((select app_private.active_role())='admin')
+ with check ((select app_private.active_role())='admin');
+grant insert,update,delete on public.schedules to authenticated;
+create policy admin_manage on public.schedules for all to authenticated using ((select app_private.active_role())='admin')
+ with check ((select app_private.active_role())='admin');
+grant insert,update,delete on public.assignments to authenticated;
+create policy admin_manage on public.assignments for all to authenticated using ((select app_private.active_role())='admin')
+ with check ((select app_private.active_role())='admin');
+grant insert,update,delete on public.announcements to authenticated;
+create policy admin_manage on public.announcements for all to authenticated using ((select app_private.active_role())='admin')
+ with check ((select app_private.active_role())='admin');
+create policy service_areas on public.areas for select to authenticated using
+ ((is_active and (select app_private.active_role())='resident') or app_private.can_read_area(id));
+create policy route_read on public.routes for select to authenticated using (
+ ((select app_private.active_role())='resident' and app_private.can_read_area(area_id)) or
+ exists(select from public.schedules s where s.route_id=routes.id and app_private.can_read_schedule(s.id)));
+create policy schedule_read on public.schedules for select to authenticated using (app_private.can_read_schedule(id));
+create policy assignment_read on public.assignments for select to authenticated using
+ (collector_id=(select auth.uid()) and (select app_private.active_role())='collector');
+create policy truck_read on public.trucks for select to authenticated using
+ (exists(select from public.assignments a where a.truck_id=trucks.id and a.collector_id=(select auth.uid())));
+create policy residence_read on public.residences for select to authenticated using
+ ((select app_private.active_role())='admin' or ((select app_private.active_role())='resident' and resident_id=(select auth.uid())) or ((select app_private.active_role())='collector' and app_private.can_read_area(area_id)));
+grant insert(resident_id,area_id,address,latitude,longitude),update(area_id,address,latitude,longitude) on public.residences to authenticated;
+create policy residence_create on public.residences for insert to authenticated with check
+ (resident_id=(select auth.uid()) and (select app_private.active_role())='resident');
+create policy residence_edit on public.residences for update to authenticated using
+ (resident_id=(select auth.uid()) and (select app_private.active_role())='resident');
+
+grant insert(assignment_id,collector_id,truck_id,status),update(status,ended_at) on public.collection_trips to authenticated;
+create policy trip_read on public.collection_trips for select to authenticated using
+ ((select app_private.active_role())='admin' or ((select app_private.active_role())='collector' and collector_id=(select auth.uid()))
+ or ((select app_private.active_role())='resident' and app_private.can_read_live_trip(id)));
+create policy trip_insert on public.collection_trips for insert to authenticated with check
+ ((select app_private.active_role())='collector' and collector_id=(select auth.uid()) and exists(select from public.assignments a where a.id=assignment_id and a.collector_id=(select auth.uid()) and a.truck_id=truck_id));
+create policy trip_update on public.collection_trips for update to authenticated using
+ ((select app_private.active_role())='collector' and collector_id=(select auth.uid())) with check
+ ((select app_private.active_role())='collector' and collector_id=(select auth.uid()));
+grant insert(truck_id,trip_id,latitude,longitude,speed,heading,accuracy,updated_at),update(truck_id,trip_id,latitude,longitude,speed,heading,accuracy,updated_at) on public.truck_locations to authenticated;
+create policy location_read on public.truck_locations for select to authenticated using
+ ((select app_private.active_role())='admin' or app_private.can_read_live_trip(trip_id));
+create policy location_write on public.truck_locations for insert to authenticated with check
+ ((select app_private.active_role())='collector' and exists(select from public.collection_trips t where t.id=trip_id and t.truck_id=truck_id and t.collector_id=(select auth.uid()) and t.status='active'));
+create policy location_update on public.truck_locations for update to authenticated using
+ ((select app_private.active_role())='collector' and exists(select from public.collection_trips t where t.id=trip_id and t.truck_id=truck_id and t.collector_id=(select auth.uid()) and t.status='active')) with check
+ ((select app_private.active_role())='collector' and exists(select from public.collection_trips t where t.id=trip_id and t.truck_id=truck_id and t.collector_id=(select auth.uid()) and t.status='active'));
+grant insert(trip_id,residence_id,status,remarks),update(trip_id,residence_id,status,remarks,collected_at) on public.collection_logs to authenticated;
+create policy log_read on public.collection_logs for select to authenticated using
+ ((select app_private.active_role())='admin' or exists(select from public.collection_trips t where t.id=trip_id and t.collector_id=(select auth.uid())) or ((select app_private.active_role())='resident' and exists(select from public.residences r where r.id=residence_id and r.resident_id=(select auth.uid()))));
+create policy log_write on public.collection_logs for insert to authenticated with check
+ ((select app_private.active_role())='collector' and exists(select from public.collection_trips t where t.id=trip_id and t.collector_id=(select auth.uid()) and t.status in ('active','paused')));
+create policy log_update on public.collection_logs for update to authenticated using
+ ((select app_private.active_role())='collector' and exists(select from public.collection_trips t where t.id=trip_id and t.collector_id=(select auth.uid()) and t.status in ('active','paused'))) with check
+ ((select app_private.active_role())='collector' and exists(select from public.collection_trips t where t.id=trip_id and t.collector_id=(select auth.uid()) and t.status in ('active','paused')));
+create policy token_read on public.push_tokens for select to authenticated using
+ (user_id=(select auth.uid()) and (select app_private.active_role()) is not null);
+create policy notice_read on public.notifications for select to authenticated using
+ (user_id=(select auth.uid()) and (select app_private.active_role()) is not null);
+grant update(is_read) on public.notifications to authenticated;
+create policy notice_mark on public.notifications for update to authenticated using
+ (user_id=(select auth.uid()) and (select app_private.active_role()) is not null);
+create policy report_read on public.reports for select to authenticated using
+ ((select app_private.active_role())='admin' or (reported_by=(select auth.uid()) and (select app_private.active_role()) is not null));
+grant insert(category,description,image_url),update(status,resolved_by) on public.reports to authenticated;
+create policy report_create on public.reports for insert to authenticated with check
+ (reported_by=(select auth.uid()) and (select app_private.active_role()) is not null);
+create policy report_resolve on public.reports for update to authenticated using ((select app_private.active_role())='admin');
+create policy announcement_read on public.announcements for select to authenticated using
+ (is_published and published_at<=now() and (select app_private.active_role()) is not null);
+
+revoke all on all functions in schema app_private from public,anon,authenticated;
+grant execute on function app_private.active_role(),app_private.can_read_area(uuid),app_private.can_read_schedule(uuid),
+ app_private.can_read_live_trip(uuid) to authenticated;
+create or replace function public.dashboard_totals()
+returns table(today bigint,residents bigint,routes bigint,active bigint)
+language sql stable security invoker set search_path='' as $$
+ select (select count(*) from public.collection_logs where status='collected' and
+ (collected_at at time zone 'Asia/Manila')::date=(now() at time zone 'Asia/Manila')::date),
+ (select count(*) from public.profiles where role='resident' and status='active'),
+ (select count(*) from public.routes),
+ (select count(*) from public.collection_trips where status='active')
+ where (select app_private.active_role())='admin'
+$$;
+revoke all on function public.dashboard_totals() from public, anon;
+grant execute on function public.dashboard_totals() to authenticated;
+commit;
+

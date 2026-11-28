@@ -11,6 +11,8 @@
       "icon": "./assets/expo.icon"
     },
     "android": {
+      "package": "com.wastecollection.mobile",
+      "googleServicesFile": "./Firebase/google-services.json",
       "adaptiveIcon": {
         "backgroundColor": "#E6F4FE",
         "foregroundImage": "./assets/images/android-icon-foreground.png",
@@ -25,6 +27,8 @@
     },
     "plugins": [
       "expo-router",
+      "expo-notifications",
+      ["expo-location", {"locationWhenInUsePermission": "Use your current location to place your pickup point or share truck coordinates during collection.", "isIosBackgroundLocationEnabled": true, "isAndroidBackgroundLocationEnabled": true, "isAndroidForegroundServiceEnabled": true, "locationAlwaysAndWhenInUsePermission": "Share truck location during an active collection trip, including while the screen is locked."}],
       [
         "expo-splash-screen",
         {
@@ -35,6 +39,17 @@
     "experiments": {
       "typedRoutes": true,
       "reactCompiler": true
-    }
+    },
+    "extra": {
+      "router": {
+        "asyncRoutes": {
+          "web": true
+        }
+      },
+      "eas": {
+        "projectId": "40d0197c-9cbf-4796-8151-3ab78c5b806c"
+      }
+    },
+    "owner": "yijiee"
   }
 }

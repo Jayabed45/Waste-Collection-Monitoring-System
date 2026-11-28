@@ -32,6 +32,9 @@ yarn-error.*
 
 # local env files
 .env*.local
+.env
+accounts.txt
+Firebase/*firebase-adminsdk*.json
 
 # typescript
 *.tsbuildinfo
