@@ -1,8 +1,10 @@
+import { Link } from 'expo-router';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, Text, TextInput, View } from 'react-native';
 
 import type { RouteWithArea } from '@/backend/services/admin.service';
 import { StatusBadge } from '@/shared/components/StatusBadge';
+import { isPinnedResidentLocation } from '@/shared/utils/residenceFilters';
 import { BoundaryMap } from '../components/BoundaryMap';
 import type { Household, MapFocus, Outline, Position } from '../components/areaGeometry';
 import { Card } from '../components/Card';
@@ -80,8 +82,9 @@ export default function ManageRoutesScreen() {
     const barangayNameSet = new Set(selectedAreas.map(a => a.name.trim().toLowerCase()));
     return residences
       .filter(r =>
-        (r.area_id && areaIdSet.has(r.area_id)) ||
-        (r.barangay && barangayNameSet.has(r.barangay.trim().toLowerCase())),
+        isPinnedResidentLocation(r) &&
+        ((r.area_id && areaIdSet.has(r.area_id)) ||
+          (r.barangay && barangayNameSet.has(r.barangay.trim().toLowerCase()))),
       )
       .map(r => ({
         id: r.id,
@@ -300,6 +303,7 @@ export default function ManageRoutesScreen() {
                 </View>
                 <View style={s.spread}>
                   <View style={s.row}>
+                    {r.is_active && <Link style={s.link} href={{ pathname: '/admin/schedules', params: { routeId: r.id } }}>Schedule</Link>}
                     <Pressable accessibilityRole="button" hitSlop={8} disabled={busy} onPress={() => startEdit(r)}>
                       <Text style={s.link}>Edit ›</Text>
                     </Pressable>
@@ -307,9 +311,13 @@ export default function ManageRoutesScreen() {
                       <Text style={s.link}>{r.is_active ? 'Deactivate' : 'Activate'}</Text>
                     </Pressable>
                   </View>
-                  <Pressable accessibilityRole="button" hitSlop={8} disabled={busy} onPress={() => handleRemove(r.id)}>
-                    <Text style={[s.link, { color: '#853825' }]}>Delete</Text>
-                  </Pressable>
+                  {r.scheduleCount > 0 ? (
+                    <Text style={s.muted}>{r.scheduleCount} schedule{r.scheduleCount === 1 ? '' : 's'} · Deactivate to archive</Text>
+                  ) : (
+                    <Pressable accessibilityRole="button" hitSlop={8} disabled={busy} onPress={() => handleRemove(r.id)}>
+                      <Text style={[s.link, { color: '#853825' }]}>Delete</Text>
+                    </Pressable>
+                  )}
                 </View>
               </View>
             );

@@ -22,6 +22,11 @@ export default function ResidentsScreen() {
   const [chooseCity, setChooseCity] = useState(false);
   const cities = new Map(areas.filter(area => area.city && area.province)
     .map(area => [JSON.stringify([area.province, area.city]), { city: area.city!, region: area.province! }]));
+  for (const home of residences) {
+    const city = home.city?.trim();
+    const region = home.region?.trim();
+    if (city && region) cities.set(JSON.stringify([region, city]), { city, region });
+  }
   const selectedCity = cities.get(cityKey);
 
   const pendingAccounts = profiles.filter(p => p.status === 'pending');
@@ -44,6 +49,25 @@ export default function ResidentsScreen() {
       <PageHeading title="Users & Residents" description="Pending approvals and registered households" />
       {failed && <Text style={s.muted}>Could not load user directory.</Text>}
       {feedback ? <Text style={s.successText}>{feedback}</Text> : null}
+
+      <Card title="Household pickup map">
+        <Pressable accessibilityRole="button" accessibilityState={{ expanded: chooseCity }}
+          style={s.secondaryButton} onPress={() => setChooseCity(open => !open)}>
+          <Text style={s.secondaryButtonText}>{selectedCity?.city || 'All registered pickup locations'}</Text>
+        </Pressable>
+        {chooseCity && <View>
+          <Pressable accessibilityRole="button" style={s.listItem} onPress={() => { setCityKey(''); setChooseCity(false); }}>
+            <Text style={s.itemTitle}>All registered pickup locations</Text>
+          </Pressable>
+          {[...cities].sort((a, b) => a[1].city.localeCompare(b[1].city)).map(([key, place]) =>
+            <Pressable key={key} accessibilityRole="button" style={s.listItem}
+              onPress={() => { setCityKey(key); setChooseCity(false); }}>
+              <Text style={s.itemTitle}>{place.city}, {place.region}</Text>
+            </Pressable>)}
+        </View>}
+        <CityHouseholdMap region={selectedCity?.region ?? ''} city={selectedCity?.city ?? ''} outline={emptyOutline} draft={null}
+          focus={null} onPoint={inspectMap} fitHomes />
+      </Card>
 
       <Card title={`Pending Approvals (${pendingAccounts.length})`}>
         {loading && profiles.length === 0 ? (
@@ -76,23 +100,6 @@ export default function ResidentsScreen() {
             );
           })
         )}
-      </Card>
-
-      <Card title="Household pickup map">
-        <Pressable accessibilityRole="button" accessibilityState={{ expanded: chooseCity }}
-          style={s.secondaryButton} onPress={() => setChooseCity(open => !open)}>
-          <Text style={s.secondaryButtonText}>{selectedCity?.city || 'Select city or municipality'}</Text>
-        </Pressable>
-        {chooseCity && <View>
-          {[...cities].sort((a, b) => a[1].city.localeCompare(b[1].city)).map(([key, place]) =>
-            <Pressable key={key} accessibilityRole="button" style={s.listItem}
-              onPress={() => { setCityKey(key); setChooseCity(false); }}>
-              <Text style={s.itemTitle}>{place.city}, {place.region}</Text>
-            </Pressable>)}
-          {!cities.size && <Text style={s.muted}>No service areas with a city and region yet.</Text>}
-        </View>}
-        {selectedCity && <CityHouseholdMap key={cityKey} {...selectedCity} outline={emptyOutline} draft={null}
-          focus={null} onPoint={inspectMap} fitHomes />}
       </Card>
 
       <Card title={`Registered Residences (${residences.length})`}>

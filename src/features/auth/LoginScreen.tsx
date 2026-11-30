@@ -1,3 +1,4 @@
+import { useWideLayout } from '@/shared/styles/useWideLayout';
 import { Image } from 'expo-image';
 import { router } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
@@ -13,6 +14,7 @@ import { useLoginForm } from './useLoginForm';
 const AnimatedImage = Animated.createAnimatedComponent(Image);
 
 export default function LoginScreen() {
+  const wide = useWideLayout();
   const form = useLoginForm();
   const passwordInput = useRef<ComponentRef<typeof TextInput>>(null);
   const [visible, setVisible] = useState(false);
@@ -26,7 +28,7 @@ export default function LoginScreen() {
         <StatusBar style="dark" />
         <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
           <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-            <View style={styles.form}>
+            <View style={[styles.form, wide && styles.wideForm]}>
               <View style={styles.brand}>
                 <AnimatedImage entering={entrance.logo} source={require('@/assets/images/login/truck.svg')} style={styles.truck} />
                 <Animated.Text entering={entrance.name} style={styles.brandName}>Waste Collection</Animated.Text>

@@ -1,10 +1,12 @@
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
+import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { Image } from 'expo-image';
-import { StyleSheet, Text, View } from 'react-native';
-import MapView, { Marker, Polyline } from 'react-native-maps';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
+import MapView, { Marker, Polyline, type Region } from 'react-native-maps';
 
 import type { TrackingPreviewProps } from './TrackingPreview';
-import { forest, green, styles as s } from '../styles/portal.styles';
+import { useRoadRoute } from '../data/fetchRoadRoute';
+import { forest, styles as s } from '../styles/portal.styles';
 
 const DEFAULT_REGION = {
   latitude: 14.5995,
@@ -16,11 +18,11 @@ const DEFAULT_REGION = {
 const ls = StyleSheet.create({
   container: {
     width: '100%',
-    borderRadius: 10,
+    borderRadius: 12,
     overflow: 'hidden',
     backgroundColor: '#e7ebe6',
     borderWidth: 1,
-    borderColor: '#dfe5e0',
+    borderColor: '#d7e2d9',
     justifyContent: 'flex-end',
   },
   map: {
@@ -35,6 +37,55 @@ const ls = StyleSheet.create({
     gap: 6,
     alignItems: 'flex-start',
   },
+  zoomControls: {
+    position: 'absolute',
+    top: 10,
+    right: 10,
+    zIndex: 10,
+    gap: 4,
+    backgroundColor: 'rgba(255, 255, 255, 0.94)',
+    borderRadius: 10,
+    padding: 4,
+    borderWidth: 1,
+    borderColor: '#d0ddd3',
+  },
+  zoomBtn: {
+    minWidth: 32,
+    height: 28,
+    borderRadius: 7,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 6,
+    backgroundColor: '#f3f7f4',
+  },
+  zoomBtnPressed: {
+    backgroundColor: '#dcebe0',
+  },
+  zoomBtnText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#123e24',
+  },
+  truckBadge: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: '#15558a',
+    borderWidth: 2,
+    borderColor: '#ffffff',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  trashBadge: {
+    width: 26,
+    height: 26,
+    borderRadius: 13,
+    backgroundColor: '#16822e',
+    borderWidth: 2,
+    borderColor: '#ffffff',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
 });
 
 export function TrackingPreview({
@@ -45,27 +96,46 @@ export function TrackingPreview({
   children,
 }: TrackingPreviewProps) {
   const mapRef = useRef<MapView | null>(null);
-  const primary = markers[0] ?? path?.[0];
+  const regionRef = useRef<Region | null>(null);
+  const roadPath = useRoadRoute(path);
+  const primary = roadPath[0] ?? markers[0];
   const primaryLat = primary?.latitude;
   const primaryLng = primary?.longitude;
 
-  const bounds = path?.length ? [...path, ...markers] : [];
+  const bounds = [...roadPath, ...markers];
   const latitudes = bounds.map(point => point.latitude);
   const longitudes = bounds.map(point => point.longitude);
-  const minLat = Math.min(...latitudes), maxLat = Math.max(...latitudes);
-  const minLng = Math.min(...longitudes), maxLng = Math.max(...longitudes);
-  useEffect(() => {
+  const minLat = latitudes.length ? Math.min(...latitudes) : NaN;
+  const maxLat = latitudes.length ? Math.max(...latitudes) : NaN;
+  const minLng = longitudes.length ? Math.min(...longitudes) : NaN;
+  const maxLng = longitudes.length ? Math.max(...longitudes) : NaN;
+
+  const fitMap = useCallback(() => {
     if (primaryLat == null || primaryLng == null || !mapRef.current) return;
-    mapRef.current.animateToRegion(
-      {
-        latitude: Number.isFinite(minLat) ? (maxLat + minLat) / 2 : primaryLat,
-        longitude: Number.isFinite(minLng) ? (maxLng + minLng) / 2 : primaryLng,
-        latitudeDelta: Math.max(0.015, (maxLat - minLat) * 1.5),
-        longitudeDelta: Math.max(0.015, (maxLng - minLng) * 1.5),
-      },
-      450,
-    );
+    const target: Region = {
+      latitude: Number.isFinite(minLat) ? (maxLat + minLat) / 2 : primaryLat,
+      longitude: Number.isFinite(minLng) ? (maxLng + minLng) / 2 : primaryLng,
+      latitudeDelta: Number.isFinite(minLat) ? Math.max(0.01, (maxLat - minLat) * 1.5) : 0.015,
+      longitudeDelta: Number.isFinite(minLng) ? Math.max(0.01, (maxLng - minLng) * 1.5) : 0.015,
+    };
+    regionRef.current = target;
+    mapRef.current.animateToRegion(target, 400);
   }, [primaryLat, primaryLng, minLat, maxLat, minLng, maxLng]);
+
+  useEffect(() => {
+    fitMap();
+  }, [fitMap]);
+
+  function zoomBy(factor: number) {
+    if (!mapRef.current || !regionRef.current) return;
+    const next: Region = {
+      ...regionRef.current,
+      latitudeDelta: Math.min(80, Math.max(0.001, regionRef.current.latitudeDelta * factor)),
+      longitudeDelta: Math.min(80, Math.max(0.001, regionRef.current.longitudeDelta * factor)),
+    };
+    regionRef.current = next;
+    mapRef.current.animateToRegion(next, 220);
+  }
 
   if (!primary) {
     return (
@@ -92,20 +162,66 @@ export function TrackingPreview({
           latitude: primary.latitude,
           longitude: primary.longitude,
         }}
-        showsUserLocation
+        onRegionChangeComplete={reg => {
+          regionRef.current = reg;
+        }}
+        zoomEnabled
+        scrollEnabled
+        showsUserLocation={false}
         showsMyLocationButton={false}
       >
-        {path && path.length > 1 && <Polyline coordinates={path} strokeColor={forest} strokeWidth={4} />}
+        {roadPath.length > 1 && (
+          <Polyline
+            coordinates={roadPath}
+            strokeColor={forest}
+            strokeWidth={4}
+          />
+        )}
         {markers.map(marker => (
           <Marker
             key={marker.id}
             coordinate={{ latitude: marker.latitude, longitude: marker.longitude }}
             title={marker.title}
             description={marker.subtitle}
-            pinColor={marker.kind === 'home' ? forest : green}
-          />
+          >
+            <View style={marker.kind === 'truck' ? ls.truckBadge : ls.trashBadge}>
+              <MaterialCommunityIcons
+                name={marker.kind === 'truck' ? 'truck' : 'delete'}
+                size={marker.kind === 'truck' ? 16 : 14}
+                color="#ffffff"
+              />
+            </View>
+          </Marker>
         ))}
       </MapView>
+
+      <View style={ls.zoomControls}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Zoom in map"
+          onPress={() => zoomBy(0.5)}
+          style={({ pressed }) => [ls.zoomBtn, pressed && ls.zoomBtnPressed]}
+        >
+          <Text style={ls.zoomBtnText}>+</Text>
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Zoom out map"
+          onPress={() => zoomBy(2)}
+          style={({ pressed }) => [ls.zoomBtn, pressed && ls.zoomBtnPressed]}
+        >
+          <Text style={ls.zoomBtnText}>−</Text>
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Reset map zoom"
+          onPress={fitMap}
+          style={({ pressed }) => [ls.zoomBtn, pressed && ls.zoomBtnPressed]}
+        >
+          <Text style={[ls.zoomBtnText, { fontSize: 10 }]}>Fit</Text>
+        </Pressable>
+      </View>
+
       <View pointerEvents="box-none" style={ls.overlay}>
         {children}
         <Text style={s.mapMessage}>{message}</Text>

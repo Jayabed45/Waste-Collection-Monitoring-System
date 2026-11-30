@@ -7,6 +7,7 @@ import { publishTruckLocation } from '@/backend/services/collector.service';
 
 const task = 'collector-active-trip-location';
 const key = 'collector-tracking-trip';
+const errorKey = 'collector-tracking-last-error';
 
 export async function stopBackgroundTracking() {
   if (Platform.OS === 'web') return;
@@ -18,20 +19,27 @@ export async function stopBackgroundTracking() {
 
 if (Platform.OS !== 'web') {
   TaskManager.defineTask<{ locations: Location.LocationObject[] }>(task, async ({ data, error }) => {
-    const fix = data?.locations?.at(-1);
-    if (error || !fix || !supabase) return;
-    const tripId = await AsyncStorage.getItem(key);
-    if (!tripId) return;
-    const { data: trip, error: readError } = await supabase.from('collection_trips')
-      .select('truck_id,status,collector_id').eq('id', tripId).maybeSingle();
-    if (readError) throw readError;
-    const { data: { session } } = await supabase.auth.getSession();
-    if (await AsyncStorage.getItem(key) !== tripId) return;
-    if (trip?.status !== 'active' || trip.collector_id !== session?.user.id) {
-      await stopBackgroundTracking();
-      return;
+    try {
+      const fix = data?.locations?.at(-1);
+      if (error || !fix || !supabase) return;
+      const tripId = await AsyncStorage.getItem(key);
+      if (!tripId) return;
+      const { data: trip, error: readError } = await supabase.from('collection_trips')
+        .select('truck_id,status,collector_id').eq('id', tripId).maybeSingle();
+      if (readError) throw readError;
+      const { data: { session } } = await supabase.auth.getSession();
+      if (await AsyncStorage.getItem(key) !== tripId) return;
+      if (trip?.status !== 'active' || trip.collector_id !== session?.user.id) {
+        await stopBackgroundTracking();
+        return;
+      }
+      await publishTruckLocation(supabase, { tripId, truckId: trip.truck_id, ...fix.coords });
+      await AsyncStorage.removeItem(errorKey);
+    } catch (taskError) {
+      const message = taskError instanceof Error ? taskError.message : 'Background GPS update failed.';
+      try { await AsyncStorage.setItem(errorKey, message); } catch { /* Keep TaskManager from rejecting the task. */ }
+      console.warn('Background GPS update rejected:', message);
     }
-    await publishTruckLocation(supabase, { tripId, truckId: trip.truck_id, ...fix.coords });
   });
 }
 
@@ -45,6 +53,7 @@ export async function startBackgroundTracking(tripId: string) {
   if (!(await Location.requestForegroundPermissionsAsync()).granted) return false;
   if (!(await Location.requestBackgroundPermissionsAsync()).granted) return false;
   await AsyncStorage.setItem(key, tripId);
+  await AsyncStorage.removeItem(errorKey);
   if (!(await Location.hasStartedLocationUpdatesAsync(task))) {
     await Location.startLocationUpdatesAsync(task, {
       accuracy: Location.Accuracy.Balanced, distanceInterval: 10, timeInterval: 5000,

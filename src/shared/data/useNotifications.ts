@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useFocusEffect } from 'expo-router';
 import {
   listNotifications,
@@ -12,6 +12,7 @@ export type NotificationItem = NotificationRow;
 
 export function useNotifications() {
   const { profile } = useAuthSession();
+  const profileId = profile?.id;
   const [items, setItems] = useState<NotificationItem[]>([]);
   const [loading, setLoading] = useState(false);
 
@@ -30,6 +31,25 @@ export function useNotifications() {
       void load();
     }, [load]),
   );
+
+  useEffect(() => {
+    const client = supabase;
+    if (!client || !profileId) return;
+    const channel = client
+      .channel(`resident-notifications-${profileId.slice(0, 8)}-${Math.random().toString(36).slice(2, 7)}`)
+      .on('postgres_changes', {
+        event: 'INSERT',
+        schema: 'public',
+        table: 'notifications',
+        filter: `user_id=eq.${profileId}`,
+      }, payload => {
+        const notice = payload.new as NotificationItem;
+        setItems(previous => [notice, ...previous.filter(item => item.id !== notice.id)].slice(0, 15));
+      })
+      .subscribe();
+
+    return () => { void client.removeChannel(channel); };
+  }, [profileId]);
 
   async function markRead(id: string) {
     if (!supabase) return;

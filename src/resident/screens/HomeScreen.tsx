@@ -10,7 +10,7 @@ import { StatusBadge } from '@/shared/components/StatusBadge';
 import { SummaryRow } from '@/shared/components/SummaryRow';
 import { useNotifications } from '@/shared/data/useNotifications';
 import { green, styles as s } from '@/shared/styles/portal.styles';
-import { distanceFromHomeKm, formatDistance, useResidentData } from '../data/useResidentData';
+import { distanceFromHomeKm, estimateArrivalMinutes, formatDistance, nearestTruckLocation, useResidentData } from '../data/useResidentData';
 
 const quickServices = [
   { label: 'Reports', sub: 'Submit & track issues', href: '/resident/reports', icon: 'Reports' },
@@ -25,8 +25,9 @@ export default function ResidentHomeScreen() {
   const { items: notifications, unreadCount } = useNotifications();
 
   const nextPickup = schedules.find(item => item.status === 'scheduled') ?? schedules[0] ?? null;
-  const latestTruck = truckLocations[0] ?? null;
+  const latestTruck = nearestTruckLocation(residence, truckLocations);
   const distanceKm = latestTruck ? distanceFromHomeKm(residence, latestTruck) : null;
+  const arrivalMinutes = latestTruck ? estimateArrivalMinutes(distanceKm, latestTruck.speed) : null;
   const recentAlerts = notifications.slice(0, 3);
 
   return (
@@ -48,7 +49,6 @@ export default function ResidentHomeScreen() {
               label="Time window"
               value={`${nextPickup.start_time.slice(0, 5)} – ${nextPickup.end_time.slice(0, 5)}`}
             />
-            <SummaryRow label="Waste category" value={nextPickup.waste_type} />
             <SummaryRow label="Route" value={nextPickup.routeName} />
             <View style={[s.line, s.lineLast]}>
               <Text style={s.label}>Status</Text>
@@ -78,7 +78,7 @@ export default function ResidentHomeScreen() {
             </View>
             <Text style={s.muted}>
               {latestTruck
-                ? `${formatDistance(distanceKm)} · Updated ${new Date(latestTruck.updated_at).toLocaleTimeString()}`
+                ? `${formatDistance(distanceKm)} · ${arrivalMinutes === null ? 'ETA unavailable' : `about ${arrivalMinutes} min` } · Updated ${new Date(latestTruck.updated_at).toLocaleTimeString()}`
                 : 'Check Live Tracking once collection starts in your area.'}
             </Text>
           </View>

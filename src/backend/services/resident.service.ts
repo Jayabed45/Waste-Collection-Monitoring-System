@@ -41,30 +41,61 @@ export function formatDistance(km: number | null): string {
   return `${km.toFixed(2)} km away`;
 }
 
+export function estimateArrivalMinutes(distanceKm: number | null, speedMetersPerSecond: number | null): number | null {
+  if (distanceKm === null || !Number.isFinite(distanceKm)) return null;
+  const movingSpeedKmh = speedMetersPerSecond !== null && speedMetersPerSecond >= 1
+    ? Math.min(speedMetersPerSecond * 3.6, 80)
+    : 20;
+  return Math.max(1, Math.ceil((distanceKm / movingSpeedKmh) * 60));
+}
+
+export function nearestTruckLocation(
+  residence: Tables['residences']['Row'] | null,
+  locations: Tables['truck_locations']['Row'][],
+): Tables['truck_locations']['Row'] | null {
+  if (locations.length === 0) return null;
+  if (!residence) return locations[0];
+  return locations.reduce((nearest, current) =>
+    distanceFromHomeKm(residence, current)! < distanceFromHomeKm(residence, nearest)! ? current : nearest,
+  );
+}
+
 export async function fetchResidentSnapshot(client: Client, residentId: string): Promise<ResidentSnapshot> {
-  const [residenceRes, areasRes, routesRes, schedulesRes, tripsRes, locationsRes, logsRes, announcementsRes] =
+  const [residenceRes, areasRes, routesRes, schedulesRes, assignmentsRes, tripsRes, locationsRes, logsRes, announcementsRes] =
     await Promise.all([
       client.from('residences').select('*').eq('resident_id', residentId).maybeSingle(),
       client.from('areas').select('*').eq('is_active', true).order('name', { ascending: true }),
       client.from('routes').select('*').eq('is_active', true).order('route_name', { ascending: true }),
       client.from('schedules').select('*').order('collection_date', { ascending: true }),
+      client.from('assignments').select('id,schedule_id'),
       client.from('collection_trips').select('*').eq('status', 'active'),
       client.from('truck_locations').select('*').order('updated_at', { ascending: false }),
       client.from('collection_logs').select('*').order('collected_at', { ascending: false }).limit(25),
       client.from('announcements').select('*').eq('is_published', true).order('published_at', { ascending: false }).limit(5),
     ]);
 
-  if (residenceRes.error || areasRes.error || schedulesRes.error) throw new Error('Resident data unavailable');
+  if (
+    residenceRes.error || areasRes.error || routesRes.error || schedulesRes.error ||
+    assignmentsRes.error || tripsRes.error || locationsRes.error
+  ) throw new Error('Resident data unavailable');
 
   const residence = residenceRes.data ?? null;
   const areas = areasRes.data ?? [];
   const area = residence ? (areas.find(item => item.id === residence.area_id) ?? null) : null;
   const routes = (routesRes.data ?? []).filter(route => !residence || route.area_id === residence.area_id);
   const routeMap = new Map(routes.map(route => [route.id, route.route_name]));
-  const schedules: ResidentScheduleItem[] = (schedulesRes.data ?? []).map(schedule => ({
+  const schedulesForArea = (schedulesRes.data ?? []).filter(schedule => routeMap.has(schedule.route_id));
+  const schedules: ResidentScheduleItem[] = schedulesForArea.map(schedule => ({
     ...schedule,
     routeName: routeMap.get(schedule.route_id) ?? 'Collection Route',
   }));
+  const assignmentScheduleMap = new Map((assignmentsRes.data ?? []).map(assignment => [assignment.id, assignment.schedule_id]));
+  const scheduleIdsForArea = new Set(schedulesForArea.map(schedule => schedule.id));
+  const activeTrips = (tripsRes.data ?? []).filter(trip =>
+    scheduleIdsForArea.has(assignmentScheduleMap.get(trip.assignment_id) ?? ''),
+  );
+  const activeTripIds = new Set(activeTrips.map(trip => trip.id));
+  const activeTruckLocations = (locationsRes.data ?? []).filter(location => activeTripIds.has(location.trip_id));
   const collectionLogs = residence
     ? (logsRes.data ?? []).filter(log => log.residence_id === residence.id)
     : [];
@@ -75,8 +106,8 @@ export async function fetchResidentSnapshot(client: Client, residentId: string):
     areas,
     routes,
     schedules,
-    activeTrips: tripsRes.data ?? [],
-    truckLocations: locationsRes.data ?? [],
+    activeTrips,
+    truckLocations: activeTruckLocations,
     collectionLogs,
     announcements: announcementsRes.data ?? [],
   };
@@ -121,7 +152,7 @@ export async function upsertResidentLocation(
     const { error } = await client
       .from('residences')
       .update({
-        area_id: input.areaId ?? undefined,
+        area_id: input.areaId,
         address,
         region,
         city,
@@ -134,21 +165,15 @@ export async function upsertResidentLocation(
     return;
   }
 
-  // Build the row; omit area_id entirely when null so the DB uses its default/null
-  // (requires the make_area_id_optional.sql migration to have been run).
-  const row: Record<string, unknown> = {
+  const { error } = await client.from('residences').insert({
     resident_id: input.residentId,
+    area_id: input.areaId,
     address,
     region,
     city,
     barangay,
     latitude: input.latitude,
     longitude: input.longitude,
-  };
-  if (input.areaId != null) row.area_id = input.areaId;
-
-  const { error } = await (client.from('residences') as unknown as {
-    insert: (data: Record<string, unknown>) => Promise<{ error: { message: string } | null }>;
-  }).insert(row);
+  });
   if (error) throw new Error(`Could not register location: ${error.message}`);
 }

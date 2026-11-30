@@ -9,10 +9,12 @@
       "distribution": "internal"
     },
     "preview": {
-      "distribution": "internal"
+      "distribution": "internal",
+      "uploadSourceMaps": true
     },
     "production": {
-      "autoIncrement": true
+      "autoIncrement": true,
+      "uploadSourceMaps": true
     }
   },
   "submit": {

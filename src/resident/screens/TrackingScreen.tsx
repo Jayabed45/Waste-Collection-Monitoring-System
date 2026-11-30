@@ -5,14 +5,20 @@ import { PageHeading } from '@/shared/components/PageHeading';
 import { StatusBadge } from '@/shared/components/StatusBadge';
 import { SummaryRow } from '@/shared/components/SummaryRow';
 import { TrackingPreview } from '@/shared/components/TrackingPreview';
+import { buildTrackingRoutePath } from '@/shared/utils/residenceFilters';
 import { styles as s } from '@/shared/styles/portal.styles';
-import { distanceFromHomeKm, formatDistance, useResidentData } from '../data/useResidentData';
+import { distanceFromHomeKm, estimateArrivalMinutes, formatDistance, nearestTruckLocation, useResidentData } from '../data/useResidentData';
 
 export default function ResidentTrackingScreen() {
   const { residence, area, routes, activeTrips, truckLocations, loading, failed } = useResidentData();
 
-  const nearestTruck = truckLocations[0] ?? null;
+  const nearestTruck = nearestTruckLocation(residence, truckLocations);
   const distanceKm = nearestTruck ? distanceFromHomeKm(residence, nearestTruck) : null;
+  const arrivalMinutes = nearestTruck ? estimateArrivalMinutes(distanceKm, nearestTruck.speed) : null;
+  const routePath = buildTrackingRoutePath(
+    nearestTruck ? [nearestTruck] : [],
+    residence ? [residence] : [],
+  );
 
   return (
     <>
@@ -22,6 +28,7 @@ export default function ResidentTrackingScreen() {
 
       <Card title="Route Map">
         <TrackingPreview
+          path={routePath}
           markers={[
             ...truckLocations.map(loc => ({
               id: `truck-${loc.truck_id}`,
@@ -46,7 +53,7 @@ export default function ResidentTrackingScreen() {
           ]}
           message={
             nearestTruck
-              ? `Truck at ${nearestTruck.latitude.toFixed(4)}, ${nearestTruck.longitude.toFixed(4)} (${formatDistance(distanceKm)})`
+              ? `Truck ${formatDistance(distanceKm)} · ${arrivalMinutes === null ? 'ETA unavailable' : `about ${arrivalMinutes} min away`}`
               : activeTrips.length > 0
                 ? 'Collection trip is active; awaiting latest GPS signal.'
                 : 'No active trucks in your area right now.'
@@ -64,13 +71,14 @@ export default function ResidentTrackingScreen() {
               <StatusBadge status="active" />
             </View>
             <SummaryRow label="Distance from home" value={formatDistance(distanceKm)} />
+            <SummaryRow label="Estimated arrival" value={arrivalMinutes === null ? 'Unavailable' : `About ${arrivalMinutes} min`} />
             <SummaryRow
               label="Truck location"
               value={`${nearestTruck.latitude.toFixed(5)}, ${nearestTruck.longitude.toFixed(5)}`}
             />
             <SummaryRow
               label="Speed"
-              value={nearestTruck.speed !== null ? `${nearestTruck.speed.toFixed(1)} km/h` : '—'}
+              value={nearestTruck.speed !== null ? `${(nearestTruck.speed * 3.6).toFixed(1)} km/h` : '—'}
             />
             <SummaryRow label="Last updated" value={new Date(nearestTruck.updated_at).toLocaleTimeString()} last />
           </>

@@ -4,8 +4,8 @@ import { Pressable, Text, View } from 'react-native';
 
 import { Card } from '@/shared/components/Card';
 import { PageHeading } from '@/shared/components/PageHeading';
-import { StatusBadge } from '@/shared/components/StatusBadge';
 import { SummaryRow } from '@/shared/components/SummaryRow';
+import { filterRouteResidences } from '@/shared/utils/residenceFilters';
 import { styles as base } from '@/shared/styles/portal.styles';
 import { useCollectorData } from '../data/useCollectorData';
 import { styles as c } from '../styles/collector.styles';
@@ -17,7 +17,7 @@ const filters = [
 ] as const;
 
 export default function CollectorAssignmentsScreen() {
-  const { assignments, loading, failed } = useCollectorData();
+  const { assignments, residences, loading, failed } = useCollectorData();
   const [filter, setFilter] = useState<(typeof filters)[number]['key']>('all');
 
   const visible = assignments.filter(item => {
@@ -28,10 +28,10 @@ export default function CollectorAssignmentsScreen() {
   });
 
   return (
-    <>
+    <View style={c.assignmentPage}>
       <PageHeading title="Assignments" description="Assigned routes, trucks, schedules, and service areas" />
 
-      <View style={c.segmented}>
+      <View style={c.assignmentSegmented}>
         {filters.map(option => {
           const selected = filter === option.key;
           return (
@@ -39,9 +39,9 @@ export default function CollectorAssignmentsScreen() {
               key={option.key}
               accessibilityRole="button"
               onPress={() => setFilter(option.key)}
-              style={[c.segmentItem, selected && c.segmentActive]}
+              style={[c.assignmentSegmentItem, selected && c.assignmentSegmentActive]}
             >
-              <Text style={[c.segmentText, selected && c.segmentTextActive]}>{option.label}</Text>
+              <Text style={[c.assignmentSegmentText, selected && c.assignmentSegmentTextActive]}>{option.label}</Text>
             </Pressable>
           );
         })}
@@ -61,32 +61,49 @@ export default function CollectorAssignmentsScreen() {
         visible.map(item => {
           const status = item.trip?.status ?? item.schedule?.status ?? 'scheduled';
           const isCompleted = status === 'completed' || status === 'cancelled';
+          const pinnedStops = filterRouteResidences(residences, {
+            areaId: item.area?.id ?? item.route?.area_id,
+            areaName: item.area?.name,
+            barangays: item.route?.barangays,
+          });
           return (
-            <View key={item.id} style={[c.taskCard, isCompleted && c.taskCardMuted]}>
+            <View key={item.id} style={[c.assignmentCard, isCompleted && c.assignmentCardMuted]}>
               <View style={base.spread}>
                 <View style={{ flex: 1, gap: 2 }}>
-                  <Text style={base.heading}>{item.route?.route_name ?? 'Assigned Route'}</Text>
-                  <Text style={base.muted}>{item.area?.name ?? 'Service area'}</Text>
+                  <Text style={c.assignmentTitle}>{item.route?.route_name ?? 'Assigned Route'}</Text>
+                  <Text style={c.assignmentArea}>{item.area?.name ?? 'Service area'}</Text>
                 </View>
-                <StatusBadge status={status} />
+                <View style={[c.assignmentStatus, isCompleted && c.assignmentStatusDone]}>
+                  <View style={[c.assignmentStatusDot, isCompleted && c.assignmentStatusDotDone]} />
+                  <Text style={[c.assignmentStatusText, isCompleted && c.assignmentStatusTextDone]}>
+                    {status === 'active' ? 'Active' : status === 'paused' ? 'Paused' : isCompleted ? 'Completed' : 'Scheduled'}
+                  </Text>
+                </View>
               </View>
 
-              {item.area?.description ? <Text style={base.itemBody}>{item.area.description}</Text> : null}
+              <Text style={c.assignmentHint}>
+                {item.area?.description ?? 'Auto-populated from registered resident pickup locations'}
+              </Text>
 
-              <SummaryRow
-                label="Shift window"
-                value={
+              <View style={c.assignmentDetails}>
+                <SummaryRow
+                  label="Shift window"
+                  value={
                   item.schedule
                     ? `${item.schedule.collection_date} · ${item.schedule.start_time.slice(0, 5)}–${item.schedule.end_time.slice(0, 5)}`
                     : '—'
-                }
-              />
-              <SummaryRow label="Waste stream" value={item.schedule?.waste_type ?? '—'} />
-              <SummaryRow
-                label="Assigned truck"
-                value={item.truck ? `${item.truck.truck_number} (${item.truck.plate_number})` : '—'}
-                last
-              />
+                  }
+                />
+                <SummaryRow
+                  label="Assigned truck"
+                  value={item.truck ? `${item.truck.truck_number} (${item.truck.plate_number})` : '—'}
+                />
+                <SummaryRow
+                  label="Pinned stops"
+                  value={`${pinnedStops.length} ${pinnedStops.length === 1 ? 'residence' : 'residences'}`}
+                  last
+                />
+              </View>
 
               <Pressable
                 accessibilityRole="button"
@@ -94,11 +111,12 @@ export default function CollectorAssignmentsScreen() {
                   router.replace({ pathname: '/collector/active', params: { assignmentId: item.id } })
                 }
                 style={({ pressed }) => [
-                  isCompleted ? base.secondaryButton : base.primaryButton,
+                  c.assignmentAction,
+                  isCompleted && c.assignmentActionDone,
                   pressed && base.buttonPressed,
                 ]}
               >
-                <Text style={isCompleted ? base.secondaryButtonText : base.primaryButtonText}>
+                <Text style={[c.assignmentActionText, isCompleted && c.assignmentActionTextDone]}>
                   {status === 'active' || status === 'paused' ? 'Resume Route' : 'Open in Active Collection'}
                 </Text>
               </Pressable>
@@ -106,6 +124,6 @@ export default function CollectorAssignmentsScreen() {
           );
         })
       )}
-    </>
+    </View>
   );
 }

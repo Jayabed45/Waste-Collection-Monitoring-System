@@ -1,55 +1,53 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useFocusEffect } from 'expo-router';
+import { supabase } from '@/backend/supabase';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { Image } from 'expo-image';
 import { Pressable, Text, View } from 'react-native';
-import { supabase } from '@/backend/supabase';
+import { fetchSavedHouseholds, matchesLocation, type SavedHousehold } from './savedHouseholds';
 import { styles as s } from '../styles/admin.styles';
 import { BoundaryMap } from './BoundaryMap';
-import type { BoundaryMapProps, Household, MapFocus } from './areaGeometry';
+import type { BoundaryMapProps, MapFocus } from './areaGeometry';
 
 export function CityHouseholdMap({ region, city, barangay, fitHomes, ...map }: BoundaryMapProps & {
   region: string; city: string; barangay?: string; fitHomes?: boolean;
 }) {
-  const [homes, setHomes] = useState<Household[]>([]);
+  const [homes, setHomes] = useState<SavedHousehold[]>([]);
+  const selection = JSON.stringify([region, city, barangay]);
+  const [allPinsSelection, setAllPinsSelection] = useState('');
+  const showAll = allPinsSelection === selection;
   const [selectedId, setSelectedId] = useState('');
   const [status, setStatus] = useState('Loading registered residences...');
-  const [refresh, setRefresh] = useState(0);
-  useEffect(() => {
-    if (!city || !region) return;
-    const client = supabase;
+  const refresh = useRef<() => Promise<void> | undefined>(undefined);
+  useFocusEffect(useCallback(() => {
+    let version = 0;
     let current = true;
     async function load() {
+      const request = ++version;
       try {
-        if (!client) throw new Error('Supabase connection unavailable.');
-        const result: Household[] = [];
-        const pageSize = 500;
-        while (current) {
-          const { data, error } = await client.rpc('admin_city_households', { target_region: region, target_city: city })
-            .order('id').range(result.length, result.length + pageSize - 1);
-          if (error) throw new Error(error.message);
-          result.push(...data);
-          if (data.length < pageSize) break;
-        }
-        if (current) { setHomes(result); setStatus(''); }
+        const result = await fetchSavedHouseholds();
+        if (current && request === version) { setHomes(result); setStatus(''); }
       } catch (error) {
-        if (current) setStatus(error instanceof Error ? error.message : 'Could not load registered residences.');
+        if (current && request === version) setStatus(error instanceof Error ? error.message : 'Could not load registered residences.');
       }
     }
+    refresh.current = load;
     void load();
-    return () => { current = false; };
-  }, [region, city, refresh]);
+    const client = supabase;
+    const channel = client?.channel('household-map-' + Math.random().toString(36).slice(2))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'residences' }, load)
+      .subscribe();
+    return () => {
+      current = false;
+      refresh.current = undefined;
+      if (channel && client) void client.removeChannel(channel);
+    };
+  }, []));
 
-  const visibleHomes = useMemo(() => {
-    const target = barangay?.trim().toLowerCase();
-    if (!target) return homes;
-    const matched = homes.filter(h => (h.barangay ?? '').trim().toLowerCase() === target);
-    return matched.length > 0 ? matched : homes;
-  }, [homes, barangay]);
+  const matchingHomes = useMemo(() => region ? homes.filter(home => matchesLocation(home, region, city, barangay)) : homes,
+    [homes, region, city, barangay]);
+  const visibleHomes = showAll ? homes : matchingHomes;
 
-  const barangayMatchedCount = useMemo(() => {
-    const target = barangay?.trim().toLowerCase();
-    if (!target) return 0;
-    return homes.filter(h => (h.barangay ?? '').trim().toLowerCase() === target).length;
-  }, [homes, barangay]);
+  const location = barangay || city || region;
 
   const homeFocus = useMemo<MapFocus | null>(() => {
     if (!fitHomes || !visibleHomes.length) return null;
@@ -63,26 +61,28 @@ export function CityHouseholdMap({ region, city, barangay, fitHomes, ...map }: B
   const selected = visibleHomes.find(home => home.id === selectedId);
   return <View style={{ gap: 8 }}>
     <BoundaryMap {...map} focus={homeFocus ?? map.focus} households={visibleHomes} onHousehold={setSelectedId} />
-    {!!city && !!region && <>
+    <>
       <Text style={s.fieldLabel}>
-        {barangay && barangayMatchedCount > 0
-          ? `Registered trash pins in ${barangay} (${barangayMatchedCount})`
-          : `Registered residences in ${city}`}
+        {showAll || !region ? 'All saved pickup pins' : 'Registered pickup pins in ' + location}{!status && ' (' + visibleHomes.length + ')'}
       </Text>
       <Text style={s.muted}>{status || (visibleHomes.length
         ? visibleHomes.length + ' registered trash pins shown. Tap a trash icon for details. Orange = reported waste ready for pickup.'
-        : 'No active residents with a registered home in this city or municipality.')}</Text>
+        : homes.length ? 'No saved pin matches these location labels.' : 'No saved pickup pins are visible to this account.')}</Text>
+      {!status && homes.length > matchingHomes.length && <Pressable accessibilityRole="button" onPress={() => setAllPinsSelection(showAll ? '' : selection)}>
+        <Text style={s.link}>{showAll ? 'Show selected location' : 'View all saved pins (' + homes.length + ')'}</Text>
+      </Pressable>}
       <Pressable accessibilityRole="button" onPress={() => {
-        setStatus('Loading registered residences...'); setRefresh(n => n + 1);
+        setStatus('Loading registered residences...'); void refresh.current?.();
       }}><Text style={s.link}>Refresh residences</Text></Pressable>
       {selected && <View style={s.listItem}>
         <Text style={s.itemTitle}>{selected.resident_name || 'Resident'}</Text>
         <Text style={s.itemBody}>{selected.address}</Text>
+        <Text style={s.muted}>{[selected.barangay, selected.city, selected.region].filter(Boolean).join(', ') || 'Location labels unavailable'}</Text>
         <Text style={s.itemBody}>{selected.waste_description || 'No open household pickup report.'}</Text>
         {selected.reported_at && <Text style={s.muted}>Reported {new Date(selected.reported_at).toLocaleString()}</Text>}
         {selected.image_url && <Image source={{ uri: selected.image_url }} contentFit="contain"
           accessibilityLabel="Resident-submitted waste photo" style={{ height: 160, width: '100%' }} />}
       </View>}
-    </>}
+    </>
   </View>;
 }

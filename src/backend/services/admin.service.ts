@@ -1,4 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { isPinnedResidentLocation } from '@/shared/utils/residenceFilters';
 import { inviteAccount, provisionAccount, type Profile, type Role } from '../auth/auth.service';
 import type { Database } from '../database.types';
 
@@ -167,12 +168,13 @@ export type RouteInput = {
   barangays?: string[];
   route_path?: RouteGeoJSON | null;
 };
-export type RouteWithArea = RouteRow & { areaName: string; geojson?: RouteGeoJSON | null };
+export type RouteWithArea = RouteRow & { areaName: string; scheduleCount: number; geojson?: RouteGeoJSON | null };
 
 export async function fetchRoutes(client: Client): Promise<RouteWithArea[]> {
-  const [routesWithGeo, areasRes] = await Promise.all([
+  const [routesWithGeo, areasRes, schedulesRes] = await Promise.all([
     client.from('routes').select('*, geojson:route_geojson').order('route_name', { ascending: true }),
     client.from('areas').select('id,name'),
+    client.from('schedules').select('route_id'),
   ]);
   let rows = routesWithGeo.data as (RouteRow & { geojson?: RouteGeoJSON | null })[] | null;
   if (routesWithGeo.error) {
@@ -181,7 +183,15 @@ export async function fetchRoutes(client: Client): Promise<RouteWithArea[]> {
     rows = fallback.data;
   }
   const areaMap = new Map((areasRes.data ?? []).map(a => [a.id, a.name]));
-  return (rows ?? []).map(r => ({ ...r, areaName: areaMap.get(r.area_id) ?? 'Unknown' }));
+  const scheduleCounts = new Map<string, number>();
+  for (const schedule of schedulesRes.data ?? []) {
+    scheduleCounts.set(schedule.route_id, (scheduleCounts.get(schedule.route_id) ?? 0) + 1);
+  }
+  return (rows ?? []).map(r => ({
+    ...r,
+    areaName: areaMap.get(r.area_id) ?? 'Unknown',
+    scheduleCount: scheduleCounts.get(r.id) ?? 0,
+  }));
 }
 
 export async function createRoute(client: Client, input: RouteInput): Promise<void> {
@@ -232,8 +242,16 @@ export async function toggleRouteActive(
 }
 
 export async function deleteRoute(client: Client, routeId: string): Promise<void> {
+  const { count, error: countError } = await client
+    .from('schedules')
+    .select('id', { count: 'exact', head: true })
+    .eq('route_id', routeId);
+  if (countError) throw new Error('Could not check whether this route has schedules.');
+  if ((count ?? 0) > 0) {
+    throw new Error('This route has schedules and collection history. Deactivate it to archive it; its schedules are retained.');
+  }
   const { error } = await client.from('routes').delete().eq('id', routeId);
-  if (error) throw new Error('Could not delete route. Remove its schedules first.');
+  if (error) throw new Error(error.message || 'Could not delete route.');
 }
 
 // ─── Phase 1 Schedule management ─────────────────────────────────────────────
@@ -243,20 +261,20 @@ export type ScheduleInput = {
   collection_date: string; // 'YYYY-MM-DD'
   start_time: string;      // 'HH:MM'
   end_time: string;        // 'HH:MM'
-  waste_type: string;
   created_by: string;
 };
 
-export async function createSchedule(client: Client, input: ScheduleInput): Promise<void> {
-  const { error } = await client.from('schedules').insert({
+export async function createSchedule(client: Client, input: ScheduleInput): Promise<string> {
+  const { data, error } = await client.from('schedules').insert({
     route_id: input.route_id,
     collection_date: input.collection_date,
     start_time: input.start_time,
     end_time: input.end_time,
-    waste_type: input.waste_type.trim(),
+    waste_type: 'Unspecified',
     created_by: input.created_by,
-  });
-  if (error) throw new Error(error.message ?? 'Could not create schedule. Check for duplicates.');
+  }).select('id').single();
+  if (error || !data) throw new Error(error?.message ?? 'Could not create schedule. Check for duplicates.');
+  return data.id;
 }
 
 export async function updateSchedule(
@@ -267,7 +285,6 @@ export async function updateSchedule(
     collection_date: string;
     start_time: string;
     end_time: string;
-    waste_type: string;
     status: Database['public']['Enums']['schedule_status'];
   },
 ): Promise<void> {
@@ -278,7 +295,6 @@ export async function updateSchedule(
       collection_date: input.collection_date,
       start_time: input.start_time,
       end_time: input.end_time,
-      waste_type: input.waste_type.trim(),
       status: input.status,
     })
     .eq('id', input.scheduleId);
@@ -317,7 +333,6 @@ export type AssignmentFull = AssignmentRow & {
   collectionDate: string;
   startTime: string;
   endTime: string;
-  wasteType: string;
   scheduleStatus: Database['public']['Enums']['schedule_status'];
   tripStatus: Database['public']['Enums']['trip_status'] | null;
 };
@@ -325,7 +340,7 @@ export type AssignmentFull = AssignmentRow & {
 export async function fetchAssignments(client: Client): Promise<AssignmentFull[]> {
   const [assignRes, schedulesRes, routesRes, trucksRes, profilesRes, tripsRes] = await Promise.all([
     client.from('assignments').select('*').order('assigned_at', { ascending: false }).limit(50),
-    client.from('schedules').select('id,route_id,collection_date,start_time,end_time,waste_type,status'),
+    client.from('schedules').select('id,route_id,collection_date,start_time,end_time,status'),
     client.from('routes').select('id,route_name'),
     client.from('trucks').select('id,truck_number'),
     client.from('profiles').select('id,full_name').eq('role', 'collector'),
@@ -348,7 +363,6 @@ export async function fetchAssignments(client: Client): Promise<AssignmentFull[]
       collectionDate: sched?.collection_date ?? '—',
       startTime: sched?.start_time?.slice(0, 5) ?? '',
       endTime: sched?.end_time?.slice(0, 5) ?? '',
-      wasteType: sched?.waste_type ?? '—',
       scheduleStatus: sched?.status ?? 'scheduled',
       tripStatus: tripMap.get(a.id) ?? null,
     };
@@ -420,6 +434,26 @@ export type AdminReportItem = Tables['reports']['Row'] & {
   reporterRole: Role | null;
 };
 
+export type AdminCollectionLog = Tables['collection_logs']['Row'] & {
+  residenceAddress: string | null;
+  collectorName: string;
+  routeName: string;
+  areaName: string;
+};
+
+export type AdminCompletedTripReport = {
+  id: string;
+  started_at: string;
+  ended_at: string | null;
+  collectorName: string;
+  truckNumber: string;
+  routeName: string;
+  areaName: string;
+  collectedCount: number;
+  missedCount: number;
+  skippedCount: number;
+};
+
 export type AdminResidenceItem = Tables['residences']['Row'] & {
   residentName: string;
   areaName: string;
@@ -433,42 +467,76 @@ export type AdminOperations = {
   residences: AdminResidenceItem[];
   areas: Tables['areas']['Row'][];
   reports: AdminReportItem[];
+  collectionLogs: AdminCollectionLog[];
+  completedTrips: AdminCompletedTripReport[];
 };
 
 export async function fetchDashboardTotals(client: Client): Promise<DashboardTotals> {
-  const { data, error } = await client.rpc('dashboard_totals').single<DashboardTotals>();
-  if (error || !data) throw new Error('Totals unavailable');
-  return data;
+  const [totalsRes, routesRes, areasRes, residencesRes] = await Promise.all([
+    client.rpc('dashboard_totals').single<DashboardTotals>(),
+    client.from('routes').select('id,area_id,is_active'),
+    client.from('areas').select('id,is_active'),
+    client.from('residences').select('area_id,latitude,longitude'),
+  ]);
+  if (totalsRes.error || !totalsRes.data || routesRes.error || areasRes.error || residencesRes.error) {
+    throw new Error('Totals unavailable');
+  }
+
+  const activeAreaIds = new Set((areasRes.data ?? []).filter(area => area.is_active).map(area => area.id));
+  const areasWithPinnedResidents = new Set(
+    (residencesRes.data ?? [])
+      .filter(residence => Number.isFinite(residence.latitude) && Number.isFinite(residence.longitude) &&
+        !(residence.latitude === 0 && residence.longitude === 0))
+      .map(residence => residence.area_id),
+  );
+  const routes = (routesRes.data ?? []).filter(route =>
+    route.is_active && activeAreaIds.has(route.area_id) && areasWithPinnedResidents.has(route.area_id),
+  ).length;
+
+  return { ...totalsRes.data, routes };
 }
 
 export async function fetchAdminOperations(client: Client): Promise<AdminOperations> {
-  const [schedulesRes, routesRes, areasRes, tripsRes, locationsRes, trucksRes, profilesRes, residencesRes, reportsRes] =
+  const [schedulesRes, routesRes, areasRes, assignmentsRes, tripsRes, locationsRes, trucksRes, profilesRes, residencesRes, reportsRes, collectionLogsRes] =
     await Promise.all([
       client.from('schedules').select('*').order('collection_date', { ascending: true }).limit(20),
       client.from('routes').select('*').order('route_name', { ascending: true }),
       client.from('areas').select('*').order('name', { ascending: true }),
+      client.from('assignments').select('id,schedule_id'),
       client.from('collection_trips').select('*').order('started_at', { ascending: false }).limit(30),
       client.from('truck_locations').select('*').order('updated_at', { ascending: false }),
       client.from('trucks').select('*'),
       client.from('profiles').select('*').order('created_at', { ascending: false }),
       client.from('residences').select('*').order('created_at', { ascending: false }),
       client.from('reports').select('*').order('created_at', { ascending: false }).limit(30),
+      client.from('collection_logs').select('*').order('collected_at', { ascending: false }).limit(50),
     ]);
 
-  if (profilesRes.error || schedulesRes.error || reportsRes.error) {
+  if (profilesRes.error || schedulesRes.error || reportsRes.error || collectionLogsRes.error) {
     throw new Error('Admin operational data unavailable');
   }
 
   const areaMap = new Map((areasRes.data ?? []).map(a => [a.id, a.name]));
   const routeMap = new Map((routesRes.data ?? []).map(r => [r.id, r]));
+  const assignmentMap = new Map((assignmentsRes.data ?? []).map(assignment => [assignment.id, assignment]));
   const truckMap = new Map((trucksRes.data ?? []).map(t => [t.id, t]));
   const profiles = profilesRes.data ?? [];
   const profileMap = new Map(profiles.map(p => [p.id, p]));
 
-  const todayIso = new Date().toISOString().slice(0, 10);
   const trips = tripsRes.data ?? [];
+  const todayIso = new Date().toISOString().slice(0, 10);
   const todaysTrips = trips.filter(t => t.started_at.slice(0, 10) === todayIso);
   const schedulesRaw = schedulesRes.data ?? [];
+  const loadedScheduleIds = new Set(schedulesRaw.map(schedule => schedule.id));
+  const tripScheduleIds = [...new Set(trips
+    .map(trip => assignmentMap.get(trip.assignment_id)?.schedule_id)
+    .filter((id): id is string => Boolean(id)))];
+  const missingScheduleIds = tripScheduleIds.filter(id => !loadedScheduleIds.has(id));
+  const archivedSchedulesRes = missingScheduleIds.length > 0
+    ? await client.from('schedules').select('*').in('id', missingScheduleIds)
+    : { data: [], error: null };
+  if (archivedSchedulesRes.error) throw new Error('Completed collection reports unavailable');
+  const scheduleMap = new Map([...schedulesRaw, ...(archivedSchedulesRes.data ?? [])].map(schedule => [schedule.id, schedule]));
   const todaysSchedules = schedulesRaw.filter(s => s.collection_date === todayIso);
 
   const completed = todaysTrips.filter(t => t.status === 'completed').length;
@@ -484,14 +552,19 @@ export async function fetchAdminOperations(client: Client): Promise<AdminOperati
     };
   });
 
-  const liveTrucks: AdminTruckLive[] = (locationsRes.data ?? []).map(loc => {
-    const truck = truckMap.get(loc.truck_id);
-    return {
-      ...loc,
-      truckNumber: truck?.truck_number ?? 'Truck',
-      plateNumber: truck?.plate_number ?? '—',
-    };
-  });
+  const activeTripIds = new Set(
+    trips.filter(t => t.status === 'active' || t.status === 'paused').map(t => t.id),
+  );
+  const liveTrucks: AdminTruckLive[] = (locationsRes.data ?? [])
+    .filter(loc => activeTripIds.has(loc.trip_id))
+    .map(loc => {
+      const truck = truckMap.get(loc.truck_id);
+      return {
+        ...loc,
+        truckNumber: truck?.truck_number ?? 'Truck',
+        plateNumber: truck?.plate_number ?? '—',
+      };
+    });
 
   const residences: AdminResidenceItem[] = (residencesRes.data ?? []).map(res => ({
     ...res,
@@ -499,12 +572,62 @@ export async function fetchAdminOperations(client: Client): Promise<AdminOperati
     areaName: areaMap.get(res.area_id ?? '') ?? 'Service Area',
   }));
 
+  const residenceAddressById = new Map(residences.map(residence => [residence.id, residence.address]));
+  const tripMap = new Map(trips.map(trip => [trip.id, trip]));
+  const collectionLogs: AdminCollectionLog[] = (collectionLogsRes.data ?? []).map(log => {
+    const trip = tripMap.get(log.trip_id);
+    const assignment = trip ? assignmentMap.get(trip.assignment_id) : undefined;
+    const schedule = assignment ? scheduleMap.get(assignment.schedule_id) : undefined;
+    const route = schedule ? routeMap.get(schedule.route_id) : undefined;
+    return {
+      ...log,
+      residenceAddress: log.residence_address ??
+        (log.residence_id ? residenceAddressById.get(log.residence_id) ?? null : null),
+      collectorName: trip ? profileMap.get(trip.collector_id)?.full_name || 'Collector' : 'Collector',
+      routeName: route?.route_name ?? 'Collection Route',
+      areaName: route ? areaMap.get(route.area_id) ?? 'Service Area' : 'Service Area',
+    };
+  });
+
   const reports: AdminReportItem[] = (reportsRes.data ?? []).map(rep => {
     const reporter = profileMap.get(rep.reported_by);
     return {
       ...rep,
       reporterName: reporter?.full_name || 'User',
       reporterRole: reporter?.role ?? null,
+    };
+  });
+
+  const completedTripRows = trips.filter(trip => trip.status === 'completed');
+  const completedTripIds = completedTripRows.map(trip => trip.id);
+  const completedLogsRes = completedTripIds.length > 0
+    ? await client.from('collection_logs').select('trip_id,status').in('trip_id', completedTripIds)
+    : { data: [], error: null };
+  if (completedLogsRes.error) throw new Error('Completed collection outcomes unavailable');
+  const outcomesByTrip = new Map<string, { collected: number; missed: number; skipped: number }>();
+  for (const log of completedLogsRes.data ?? []) {
+    const counts = outcomesByTrip.get(log.trip_id) ?? { collected: 0, missed: 0, skipped: 0 };
+    if (log.status === 'collected') counts.collected += 1;
+    else if (log.status === 'missed') counts.missed += 1;
+    else if (log.status === 'skipped') counts.skipped += 1;
+    outcomesByTrip.set(log.trip_id, counts);
+  }
+  const completedTrips: AdminCompletedTripReport[] = completedTripRows.map(trip => {
+    const assignment = assignmentMap.get(trip.assignment_id);
+    const schedule = assignment ? scheduleMap.get(assignment.schedule_id) : undefined;
+    const route = schedule ? routeMap.get(schedule.route_id) : undefined;
+    const outcomes = outcomesByTrip.get(trip.id) ?? { collected: 0, missed: 0, skipped: 0 };
+    return {
+      id: trip.id,
+      started_at: trip.started_at,
+      ended_at: trip.ended_at,
+      collectorName: profileMap.get(trip.collector_id)?.full_name || 'Collector',
+      truckNumber: truckMap.get(trip.truck_id)?.truck_number || 'Truck',
+      routeName: route?.route_name ?? 'Collection Route',
+      areaName: route ? areaMap.get(route.area_id) ?? 'Service Area' : 'Service Area',
+      collectedCount: outcomes.collected,
+      missedCount: outcomes.missed,
+      skippedCount: outcomes.skipped,
     };
   });
 
@@ -516,6 +639,8 @@ export async function fetchAdminOperations(client: Client): Promise<AdminOperati
     residences,
     areas: areasRes.data ?? [],
     reports,
+    collectionLogs,
+    completedTrips,
   };
 }
 
@@ -535,4 +660,215 @@ export async function approveUserAccount(
   input: { userId: string; role: Role; status: Profile['status'] },
 ): Promise<void> {
   await provisionAccount(client, input.userId, input.role, input.status);
+}
+
+// ─── Auto-populate Areas & Routes from registered pinned residences ──────────
+
+function buildAutoAreaBoundary(points: [number, number][]): AreaRow['outline'] {
+  let west = 180;
+  let south = 90;
+  let east = -180;
+  let north = -90;
+  for (const [lng, lat] of points) {
+    west = Math.min(west, lng);
+    east = Math.max(east, lng);
+    south = Math.min(south, lat);
+    north = Math.max(north, lat);
+  }
+  const pad = 0.002;
+  const minLng = Math.max(-180, west - pad);
+  const maxLng = Math.min(180, east + pad);
+  const minLat = Math.max(-90, south - pad);
+  const maxLat = Math.min(90, north + pad);
+  return {
+    type: 'MultiPolygon',
+    coordinates: [[
+      [
+        [minLng, minLat],
+        [maxLng, minLat],
+        [maxLng, maxLat],
+        [minLng, maxLat],
+        [minLng, minLat],
+      ],
+    ]],
+  };
+}
+
+function buildNearestNeighborPath(points: [number, number][]): [number, number][] {
+  if (points.length <= 1) return points;
+  const remaining = [...points];
+  const ordered: [number, number][] = [remaining.shift()!];
+  while (remaining.length > 0) {
+    const current = ordered[ordered.length - 1];
+    let bestIdx = 0;
+    let bestDist = Infinity;
+    for (let i = 0; i < remaining.length; i++) {
+      const dx = current[0] - remaining[i][0];
+      const dy = current[1] - remaining[i][1];
+      const d = dx * dx + dy * dy;
+      if (d < bestDist) {
+        bestDist = d;
+        bestIdx = i;
+      }
+    }
+    ordered.push(remaining.splice(bestIdx, 1)[0]);
+  }
+  return ordered;
+}
+
+export async function syncAreasAndRoutesFromResidences(
+  client: Client,
+): Promise<{ areasCreated: number; routesCreated: number }> {
+  const [areasRes, routesRes, residencesRes] = await Promise.all([
+    client.from('areas').select('id,name,city,province,description,is_active'),
+    client.from('routes').select('id,area_id,barangays,is_active'),
+    client.from('residences').select('id,resident_id,area_id,address,region,city,barangay,latitude,longitude'),
+  ]);
+
+  if (areasRes.error || routesRes.error || residencesRes.error) {
+    console.warn('Auto-sync skipped due to query error:', areasRes.error || routesRes.error || residencesRes.error);
+    return { areasCreated: 0, routesCreated: 0 };
+  }
+
+  let areas = areasRes.data ?? [];
+  const routes = routesRes.data ?? [];
+  const pinnedResidences = (residencesRes.data ?? []).filter(isPinnedResidentLocation);
+  if (pinnedResidences.length === 0) {
+    return { areasCreated: 0, routesCreated: 0 };
+  }
+
+  const areaByKey = new Map<string, (typeof areas)[number]>();
+  const areaByName = new Map<string, (typeof areas)[number]>();
+  for (const a of areas) {
+    const key = `${(a.province ?? '').trim().toLowerCase()}|${(a.city ?? '').trim().toLowerCase()}|${a.name.trim().toLowerCase()}`;
+    areaByKey.set(key, a);
+    areaByName.set(a.name.trim().toLowerCase(), a);
+  }
+
+  type Group = {
+    region: string;
+    city: string;
+    barangay: string;
+    points: [number, number][];
+    residenceIds: string[];
+    areaIds: Set<string>;
+  };
+  const groups = new Map<string, Group>();
+  for (const res of pinnedResidences) {
+    const barangay = res.barangay?.trim() || res.city?.trim() || res.address?.trim() || '';
+    if (!barangay) continue;
+    const region = res.region?.trim() ?? '';
+    const city = res.city?.trim() ?? '';
+    const key = `${region.toLowerCase()}|${city.toLowerCase()}|${barangay.toLowerCase()}`;
+    const entry = groups.get(key) ?? { region, city, barangay, points: [], residenceIds: [], areaIds: new Set<string>() };
+    entry.points.push([res.longitude, res.latitude]);
+    entry.residenceIds.push(res.id);
+    if (res.area_id) entry.areaIds.add(res.area_id);
+    groups.set(key, entry);
+  }
+
+  let areasCreated = 0;
+  let areasUpdated = 0;
+  for (const [key, group] of groups.entries()) {
+    let existing = areas.find(area => group.areaIds.has(area.id) &&
+      area.description === 'Auto-populated from registered resident pickup locations') ??
+      areaByKey.get(key) ?? areaByName.get(group.barangay.toLowerCase());
+    if (existing) {
+      if (existing.description === 'Auto-populated from registered resident pickup locations' &&
+          (existing.name !== group.barangay || existing.city !== (group.city || null) || existing.province !== (group.region || null))) {
+        const { error } = await client.from('areas').update({
+          name: group.barangay,
+          city: group.city || null,
+          province: group.region || null,
+          boundary: buildAutoAreaBoundary(group.points),
+        }).eq('id', existing.id);
+        if (error) console.warn('Auto-update area failed:', error.message);
+        else areasUpdated += 1;
+      }
+      continue;
+    }
+
+    const { error } = await client.from('areas').insert({
+      name: group.barangay,
+      city: group.city || null,
+      province: group.region || null,
+      locality: null,
+      description: 'Auto-populated from registered resident pickup locations',
+      boundary: buildAutoAreaBoundary(group.points),
+      is_active: true,
+    });
+    if (error) {
+      console.warn('Auto-create area failed:', error.message);
+    } else {
+      areasCreated += 1;
+    }
+  }
+
+  if (areasCreated > 0 || areasUpdated > 0) {
+    const refreshed = await client.from('areas').select('id,name,city,province,description,is_active');
+    if (!refreshed.error && refreshed.data) {
+      areas = refreshed.data;
+      areaByKey.clear();
+      areaByName.clear();
+      for (const a of areas) {
+        const key = `${(a.province ?? '').trim().toLowerCase()}|${(a.city ?? '').trim().toLowerCase()}|${a.name.trim().toLowerCase()}`;
+        areaByKey.set(key, a);
+        areaByName.set(a.name.trim().toLowerCase(), a);
+      }
+    }
+  }
+
+  // Link any unlinked residences to their matching area_id (best-effort if RLS allows)
+  for (const res of pinnedResidences) {
+    if (res.area_id) continue;
+    const barangay = res.barangay?.trim() || res.city?.trim() || res.address?.trim() || '';
+    if (!barangay) continue;
+    const key = `${(res.region ?? '').trim().toLowerCase()}|${(res.city ?? '').trim().toLowerCase()}|${barangay.toLowerCase()}`;
+    const matched = areaByKey.get(key) ?? areaByName.get(barangay.toLowerCase());
+    if (matched) {
+      await client.from('residences').update({ area_id: matched.id }).eq('id', res.id);
+    }
+  }
+
+  // Auto-create a default route for any active area with pinned residences that lacks a route
+  let routesCreated = 0;
+  for (const area of areas) {
+    if (!area.is_active) continue;
+    const areaNameLower = area.name.trim().toLowerCase();
+    const hasRoute = routes.some(
+      r =>
+        r.area_id === area.id ||
+        (r.barangays ?? []).some(b => b.trim().toLowerCase() === areaNameLower),
+    );
+    if (hasRoute) continue;
+
+    const matchingPoints = pinnedResidences
+      .filter(r => {
+        const resLabel = (r.barangay?.trim() || r.city?.trim() || r.address?.trim() || '').toLowerCase();
+        return r.area_id === area.id || resLabel === areaNameLower;
+      })
+      .map(r => [r.longitude, r.latitude] as [number, number]);
+
+    if (matchingPoints.length === 0) continue;
+
+    const route_path: RouteGeoJSON | null =
+      matchingPoints.length >= 2
+        ? { type: 'LineString', coordinates: buildNearestNeighborPath(matchingPoints) }
+        : null;
+
+    const { error } = await client.from('routes').insert({
+      route_name: `${area.name} Route`,
+      area_id: area.id,
+      barangays: [area.name],
+      route_path,
+      is_active: true,
+    });
+    if (error) {
+      console.warn('Auto-create route failed:', error.message);
+    } else {
+      routesCreated += 1;
+    }
+  }
+
+  return { areasCreated, routesCreated };
 }

@@ -1,5 +1,7 @@
 import { findPlace, placeQuery } from '@/shared/data/findPlace';
-import { useMemo, useRef, useState } from 'react';
+import { filterRouteResidences } from '@/shared/utils/residenceFilters';
+import { router } from 'expo-router';
+import { useRef, useState } from 'react';
 import { Pressable, Text, TextInput, View } from 'react-native';
 
 import type { AreaRow } from '@/backend/services/admin.service';
@@ -24,7 +26,7 @@ const emptyForm = { name: '', city: '', province: '', locality: '', description:
 const emptyOutline: Outline = [];
 
 export default function BarangaysScreen() {
-  const { areas, loading, failed, loadError, addArea, editArea, setAreaActive, removeArea } = usePhase1('areas');
+  const { areas, loading, failed, loadError, editArea, setAreaActive, removeArea } = usePhase1();
   const { residences } = useAdminOperations();
   const [busyId, setBusyId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState('');
@@ -44,6 +46,14 @@ export default function BarangaysScreen() {
   const matchingBarangays = barangays.filter(name => name.toLowerCase().includes(barangaySearch.trim().toLowerCase()));
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState('');
+
+  // Auto-managed areas represent currently registered pickup locations. Keep
+  // historical area rows in storage for schedules/logs, but don't list them as
+  // current service areas after the last resident removes or moves away.
+  const visibleAreas = areas.filter(area =>
+    area.description !== 'Auto-populated from registered resident pickup locations' ||
+    filterRouteResidences(residences, { areaId: area.id, areaName: area.name }).length > 0,
+  );
 
   const [outline, setOutline] = useState<Outline>(emptyOutline);
   const [draft, setDraft] = useState<Position[] | null>([]);
@@ -96,52 +106,6 @@ export default function BarangaysScreen() {
     }
   }
 
-  function openCreate() {
-    setEditingId(null);
-    setFormError('');
-    resetMap();
-    setForm(emptyForm);
-    setModalOpen(true);
-  }
-
-  function openFromRecommendation(rec: { region: string; city: string; barangay: string; points: Position[] }) {
-    setEditingId(null);
-    setFormError('');
-    resetMap();
-    setForm({ ...emptyForm, province: rec.region, city: rec.city, name: rec.barangay });
-    if (rec.points.length) {
-      let west = 180, south = 90, east = -180, north = -90;
-      for (const [lng, lat] of rec.points) {
-        west = Math.min(west, lng); east = Math.max(east, lng);
-        south = Math.min(south, lat); north = Math.max(north, lat);
-      }
-      setFocus({ bounds: [[west - 0.002, south - 0.002], [east + 0.002, north + 0.002]] });
-    } else {
-      void locate(rec.region, rec.city, rec.barangay);
-    }
-    setModalOpen(true);
-  }
-
-  const recommendedAreas = useMemo(() => {
-    const existingKeys = new Set(
-      areas.map(a => `${(a.province ?? '').trim().toLowerCase()}|${(a.city ?? '').trim().toLowerCase()}|${a.name.trim().toLowerCase()}`),
-    );
-    const groups = new Map<string, { region: string; city: string; barangay: string; count: number; points: Position[] }>();
-    for (const res of residences) {
-      const region = res.region?.trim() ?? '';
-      const city = res.city?.trim() ?? '';
-      const barangay = res.barangay?.trim() ?? '';
-      if (!region || !city || !barangay) continue;
-      const key = `${region.toLowerCase()}|${city.toLowerCase()}|${barangay.toLowerCase()}`;
-      if (existingKeys.has(key)) continue;
-      const entry = groups.get(key) ?? { region, city, barangay, count: 0, points: [] };
-      entry.count += 1;
-      entry.points.push([res.longitude, res.latitude]);
-      groups.set(key, entry);
-    }
-    return [...groups.values()].sort((a, b) => b.count - a.count);
-  }, [areas, residences]);
-
   function startEdit(area: AreaRow) {
     setEditingId(area.id);
     setFormError('');
@@ -166,7 +130,7 @@ export default function BarangaysScreen() {
   async function handleSubmit() {
     setFormError('');
     setFeedback('');
-    if (!editingId && !form.province) { setFormError('Select a region.'); return; }
+    if (!editingId) return;
     if (!form.city.trim()) { setFormError('Select a city or municipality.'); return; }
     if (!form.name.trim()) { setFormError('Barangay name is required.'); return; }
     if (draft && new Set(draft.map(p => p.join(','))).size < 3) {
@@ -176,13 +140,8 @@ export default function BarangaysScreen() {
       ? { type: 'MultiPolygon', coordinates: [[draft.concat([draft[0]])]] } : undefined;
     setSubmitting(true);
     try {
-      if (editingId) {
-        await editArea(editingId, { ...form, boundary });
-        setFeedback(`Barangay "${form.name.trim()}" updated.`);
-      } else {
-        await addArea({ ...form, boundary });
-        setFeedback(`Barangay "${form.name.trim()}" added.`);
-      }
+      await editArea(editingId, { ...form, boundary });
+      setFeedback(`Barangay "${form.name.trim()}" updated.`);
       closeModal();
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Could not save barangay.');
@@ -222,51 +181,39 @@ export default function BarangaysScreen() {
     <>
       <PageHeading
         title="Barangays & Service Areas"
-        description="Create, edit, and manage covered barangays"
+        description="Manage covered barangays populated from registered residences"
         backHref="/admin/manage"
         backLabel="Back to Manage"
       />
       {failed && <Text style={s.errorText}>Could not load service areas. {loadError}</Text>}
       {!!feedback && <Text style={s.successText}>{feedback}</Text>}
 
-      <Card title={`Recommended Areas (${recommendedAreas.length})`}>
-        {recommendedAreas.length === 0 ? (
-          <Text style={s.muted}>No unmapped resident barangays yet. Recommendations appear here when residents pin locations outside active service areas.</Text>
-        ) : (
-          recommendedAreas.map((rec, i) => (
-            <View key={`${rec.region}-${rec.city}-${rec.barangay}`} style={[s.listItem, i === recommendedAreas.length - 1 && s.lineLast]}>
-              <View style={s.spread}>
-                <View style={{ flex: 1, gap: 2 }}>
-                  <Text style={s.itemTitle}>{rec.barangay}</Text>
-                  <Text style={s.muted}>{rec.city}, {rec.region} · {rec.count} registered {rec.count === 1 ? 'resident' : 'residents'}</Text>
-                </View>
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={() => openFromRecommendation(rec)}
-                  style={({ pressed }) => [s.secondaryButton, pressed && s.buttonPressed]}
-                >
-                  <Text style={s.secondaryButtonText}>+ Create Area</Text>
-                </Pressable>
-              </View>
-            </View>
-          ))
-        )}
-      </Card>
+      <Pressable
+        accessibilityRole="button"
+        onPress={() => router.push({ pathname: '/admin/schedules', params: { assignAfter: '1', multiArea: '1' } })}
+        style={s.primaryButton}
+      >
+        <Text style={s.primaryButtonText}>Schedule & Assign Collector</Text>
+      </Pressable>
 
-      <Card title={`Service Areas (${areas.length})`} action="+ Add" onPress={openCreate}>
-        {loading && areas.length === 0 ? (
+      <Card title={`Service Areas (${visibleAreas.length})`}>
+        {loading && visibleAreas.length === 0 ? (
           <Text style={s.muted}>Loading…</Text>
-        ) : areas.length === 0 ? (
-          <Text style={s.muted}>{failed ? 'Service area list unavailable.' : 'No service areas registered yet.'}</Text>
+        ) : visibleAreas.length === 0 ? (
+          <Text style={s.muted}>{failed ? 'Service area list unavailable.' : 'No service areas yet. Areas appear automatically when residents register and pin their barangay.'}</Text>
         ) : (
-          areas.map((a, i) => {
+          visibleAreas.map((a, i) => {
             const busy = busyId === a.id;
+            const pinnedCount = filterRouteResidences(residences, { areaId: a.id, areaName: a.name }).length;
             return (
               <View key={a.id} style={[s.listItem, i === areas.length - 1 && s.lineLast]}>
                 <View style={s.spread}>
                   <View style={{ flex: 1, gap: 2 }}>
                     <Text style={s.itemTitle}>{a.name}</Text>
-                    <Text style={s.muted}>{[a.locality, a.city, a.province].filter(Boolean).join(', ')}</Text>
+                    <Text style={s.muted}>
+                      {[a.locality, a.city, a.province].filter(Boolean).join(', ')}
+                      {pinnedCount > 0 ? ` · ${pinnedCount} pinned ${pinnedCount === 1 ? 'residence' : 'residences'}` : ''}
+                    </Text>
                     {!!a.description && <Text style={s.muted}>{a.description}</Text>}
                   </View>
                   <StatusBadge status={a.is_active ? 'active' : 'inactive'} />
@@ -292,7 +239,7 @@ export default function BarangaysScreen() {
 
       <FormModal
         visible={modalOpen}
-        title={editingId ? `Edit Barangay (${form.name || 'Selected'})` : 'Add Service Area'}
+        title={`Edit Barangay (${form.name || 'Selected'})`}
         onClose={closeModal}
       >
         <Text style={s.fieldLabel}>Region</Text>
@@ -375,6 +322,29 @@ export default function BarangaysScreen() {
           {matchingBarangays.length > visibleLimit && <Pressable accessibilityRole="button"
             onPress={() => setVisibleLimit(n => n + 30)}><Text style={s.link}>Show more barangays</Text></Pressable>}
         </View>}
+        <Text style={s.fieldLabel}>Service area boundary</Text>
+        <Pressable accessibilityRole="button" disabled={searching || !form.city.trim()} onPress={() => void locate(form.province, form.city, form.name)}>
+          <Text style={s.link}>{searching ? 'Finding place...' : 'Find barangay and city on map'}</Text>
+        </Pressable>
+        {!!searchNote && <Text style={s.muted}>{searchNote}</Text>}
+        <Text style={s.muted}>{draft === null ? (outline.length ? 'Saved coverage area. Choose Redraw to replace the boundary.' : 'This barangay is available for scheduling. You can draw its boundary here.') :
+          'Zoom in and tap each corner in order around the service area. The shaded region is the coverage you will save.'}</Text>
+        <CityHouseholdMap key={JSON.stringify([form.province, form.city])} region={form.province} city={form.city} barangay={form.name}
+          fitHomes={!editingId && (!draft || draft.length === 0)} outline={outline} draft={draft} focus={focus}
+          onPoint={point => setDraft(current => current === null ? null : [...current, point])} />
+        <View style={s.chipRow}>
+          {draft === null ? (
+            <Pressable accessibilityRole="button" onPress={() => setDraft([])}><Text style={s.link}>{outline.length ? 'Redraw boundary' : 'Draw boundary'}</Text></Pressable>
+          ) : <>
+            <Text style={s.muted}>{draft.length} corners</Text>
+            <Pressable accessibilityRole="button" disabled={!draft.length} onPress={() => setDraft(draft.slice(0, -1))}>
+              <Text style={s.link}>Undo last corner</Text>
+            </Pressable>
+            {editingId && <Pressable accessibilityRole="button" onPress={() => setDraft(null)}>
+              <Text style={s.link}>Keep saved boundary</Text>
+            </Pressable>}
+          </>}
+        </View>
         <Text style={s.fieldLabel}>District, zone or sitio (optional)</Text>
         <TextInput accessibilityLabel="District, zone or sitio" style={s.textInput} value={form.locality}
           placeholder="e.g. Zone 1" onChangeText={locality => setForm(current => ({ ...current, locality }))} />
@@ -408,29 +378,6 @@ export default function BarangaysScreen() {
             </View>
           </>
         )}
-        <Text style={s.fieldLabel}>Service area boundary</Text>
-        <Pressable accessibilityRole="button" disabled={searching || !form.city.trim()} onPress={() => void locate(form.province, form.city, form.name)}>
-          <Text style={s.link}>{searching ? 'Finding place...' : 'Find barangay and city on map'}</Text>
-        </Pressable>
-        {!!searchNote && <Text style={s.muted}>{searchNote}</Text>}
-        <Text style={s.muted}>{draft === null ? 'Saved coverage area. Choose Redraw to replace the boundary.' :
-          'Zoom in and tap each corner in order around the service area. The shaded region is the coverage you will save.'}</Text>
-        <CityHouseholdMap key={JSON.stringify([form.province, form.city])} region={form.province} city={form.city} barangay={form.name}
-          fitHomes={!editingId && (!draft || draft.length === 0)} outline={outline} draft={draft} focus={focus}
-          onPoint={point => setDraft(current => current === null ? null : [...current, point])} />
-        <View style={s.chipRow}>
-          {draft === null ? (
-            <Pressable accessibilityRole="button" onPress={() => setDraft([])}><Text style={s.link}>Redraw boundary</Text></Pressable>
-          ) : <>
-            <Text style={s.muted}>{draft.length} corners</Text>
-            <Pressable accessibilityRole="button" disabled={!draft.length} onPress={() => setDraft(draft.slice(0, -1))}>
-              <Text style={s.link}>Undo last corner</Text>
-            </Pressable>
-            {editingId && <Pressable accessibilityRole="button" onPress={() => setDraft(null)}>
-              <Text style={s.link}>Keep saved boundary</Text>
-            </Pressable>}
-          </>}
-        </View>
         {!!formError && <Text style={s.errorText}>{formError}</Text>}
         <Pressable
           accessibilityRole="button"

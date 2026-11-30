@@ -19,6 +19,7 @@
     "expo-linking": "~58.0.17",
     "expo-location": "~58.0.23",
     "expo-notifications": "~58.1.10",
+    "expo-observe": "~58.1.0",
     "expo-router": "~58.0.33",
     "expo-splash-screen": "~58.0.15",
     "expo-status-bar": "~58.0.5",
@@ -42,9 +43,12 @@
   },
   "devDependencies": {
     "@types/react": "~19.3.0",
+    "concurrently": "^10.0.7",
+    "electron": "^31.3.1",
     "eslint": "^9.0.0",
     "eslint-config-expo": "~58.0.4",
-    "typescript": "~6.0.3"
+    "typescript": "~6.0.3",
+    "wait-on": "^9.5.1"
   },
   "scripts": {
     "start": "expo start",
@@ -52,6 +56,7 @@
     "android": "expo start --android",
     "ios": "expo start --ios",
     "web": "expo start --web",
+    "desktop:dev": "concurrently --kill-others --success first \"expo start --localhost --port 8085\" \"wait-on --timeout 120000 http-get://127.0.0.1:8085/status && node electron/launch.cjs\"",
     "lint": "expo lint"
   },
   "private": true

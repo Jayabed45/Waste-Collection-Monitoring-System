@@ -1,3 +1,4 @@
+import { useWideLayout } from '@/shared/styles/useWideLayout';
 import { router, Slot, usePathname, type Href } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { type ComponentRef, type ReactNode, useEffect, useRef, useState } from 'react';
@@ -5,7 +6,7 @@ import { ScrollView, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { NotificationBanner } from '@/features/notifications/NotificationBanner';
-import { NotificationsPanel } from '../components/NotificationsPanel';
+import { NotificationsDrawer } from '../components/NotificationsDrawer';
 import { useNotifications } from '../data/useNotifications';
 import { styles as s } from '../styles/portal.styles';
 import { PortalHeader } from './PortalHeader';
@@ -24,10 +25,11 @@ export function PortalLayout({
   alertsHref?: Href;
   renderNotifications?: () => ReactNode;
 }) {
+  const wide = useWideLayout();
   const pathname = usePathname();
   const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
-  const [notificationsPath, setNotificationsPath] = useState<string | null>(null);
-  const showNotifications = !alertsHref && notificationsPath === pathname;
+  const [drawerPath, setDrawerPath] = useState<string | null>(null);
+  const drawerOpen = drawerPath === pathname;
   const notifications = useNotifications();
 
   useEffect(() => {
@@ -35,11 +37,7 @@ export function PortalLayout({
   }, [pathname]);
 
   function handleBellPress() {
-    if (alertsHref) {
-      router.push(alertsHref);
-      return;
-    }
-    setNotificationsPath(current => (current === pathname ? null : pathname));
+    setDrawerPath(current => (current === pathname ? null : pathname));
   }
 
   return (
@@ -47,25 +45,32 @@ export function PortalLayout({
       <StatusBar style="light" />
       <PortalHeader
         subtitle={subtitle}
-        unreadCount={renderNotifications ? 0 : notifications.unreadCount}
+        unreadCount={notifications.unreadCount}
         onToggleNotifications={handleBellPress}
       />
       <View style={s.surface}>
-        <ScrollView ref={scroll} contentContainerStyle={s.content}>
-          {showNotifications &&
-            (renderNotifications ? (
-              renderNotifications()
-            ) : (
-              <NotificationsPanel
-                items={notifications.items}
-                loading={notifications.loading}
-                onMarkRead={notifications.markRead}
-              />
-            ))}
+        <ScrollView ref={scroll} contentContainerStyle={[s.content, wide && s.wideContent]}>
           <Slot />
         </ScrollView>
         <PortalNavigation pathname={pathname} tabs={tabs} showLogout={showLogout} />
       </View>
+      <NotificationsDrawer
+        visible={drawerOpen}
+        items={notifications.items}
+        loading={notifications.loading}
+        unreadCount={notifications.unreadCount}
+        onClose={() => setDrawerPath(null)}
+        onMarkRead={notifications.markRead}
+        extraContent={renderNotifications ? renderNotifications() : undefined}
+        onViewAll={
+          alertsHref
+            ? () => {
+                setDrawerPath(null);
+                router.push(alertsHref);
+              }
+            : undefined
+        }
+      />
       <NotificationBanner />
     </SafeAreaView>
   );

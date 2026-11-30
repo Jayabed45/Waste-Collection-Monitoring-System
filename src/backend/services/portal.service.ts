@@ -7,6 +7,21 @@ type Tables = Database['public']['Tables'];
 export type NotificationRow = Tables['notifications']['Row'];
 export type ReportRow = Tables['reports']['Row'];
 
+export async function saveResidentPushToken(
+  client: Client,
+  userId: string,
+  token: string,
+  platform: 'ios' | 'android',
+): Promise<void> {
+  const { error } = await client.from('push_tokens').upsert({
+    user_id: userId,
+    expo_push_token: token,
+    platform,
+    is_active: true,
+  }, { onConflict: 'expo_push_token' });
+  if (error) throw error;
+}
+
 export async function listNotifications(client: Client, userId: string): Promise<NotificationRow[]> {
   const { data, error } = await client
     .from('notifications')

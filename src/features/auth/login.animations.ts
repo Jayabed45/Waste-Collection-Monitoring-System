@@ -1,8 +1,10 @@
+import { Platform } from 'react-native';
 import { Easing, FadeIn, Keyframe, ReduceMotion } from 'react-native-reanimated';
 
 const easeOut = Easing.out(Easing.cubic);
 
 function settle(distance: number, duration: number, delay = 0) {
+  if (Platform.OS === 'web') return fade(duration, delay);
   return new Keyframe({
     0: { opacity: 0, transform: [{ translateY: distance }] },
     100: { opacity: 1, transform: [{ translateY: 0 }], easing: easeOut },
@@ -23,7 +25,7 @@ const driveIn = new Keyframe({
 export const entrance = {
   corner: settle(-10, 450),
   waves: settle(18, 600),
-  logo: driveIn,
+  logo: Platform.OS === 'web' ? fade(560) : driveIn,
   name: settle(6, 300, 170),
   subtitle: fade(260, 235),
   heading: settle(8, 300, 285),

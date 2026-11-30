@@ -2,8 +2,10 @@ import { useCallback, useEffect, useState } from 'react';
 import { useFocusEffect } from 'expo-router';
 import {
   distanceFromHomeKm,
+  estimateArrivalMinutes,
   fetchResidentSnapshot,
   formatDistance,
+  nearestTruckLocation,
   upsertResidentLocation,
   deleteResidentLocation,
   type ResidentScheduleItem,
@@ -12,7 +14,7 @@ import {
 import { supabase } from '@/backend/supabase';
 import { useAuthSession } from '@/features/auth/AuthSession';
 
-export { distanceFromHomeKm, formatDistance, type ResidentScheduleItem };
+export { distanceFromHomeKm, estimateArrivalMinutes, formatDistance, nearestTruckLocation, type ResidentScheduleItem };
 
 const emptyData: ResidentSnapshot = {
   residence: null,

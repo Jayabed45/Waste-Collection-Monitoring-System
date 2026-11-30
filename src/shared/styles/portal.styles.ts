@@ -23,6 +23,7 @@ export const styles = StyleSheet.create({
   logoutMuted: { opacity: 0.65 },
   pushTestButton: { alignSelf: 'flex-start', justifyContent: 'center', minHeight: 44 },
   logoutError: { backgroundColor: surface, color: '#853825', paddingHorizontal: 14, paddingVertical: 8 },
+  wideContent: { maxWidth: 1080, paddingHorizontal: 24 },
   content: { width: '100%', maxWidth: 680, alignSelf: 'center', padding: 14, gap: 10 },
   title: { fontSize: 23, fontWeight: '700', color: ink },
   muted: { fontSize: 13, color: mutedInk },

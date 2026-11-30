@@ -72,11 +72,11 @@ export function ResidenceLocationForm({ areas, residence, save, onSaved }: {
   onSaved: () => void;
 }) {
   const existing = areas.find(area => area.id === residence?.area_id);
-  const [region, setRegion] = useState(existing ? regionName(existing) : (residence?.region ?? ''));
-  const [city, setCity] = useState(existing ? cityName(existing) : (residence?.city ?? ''));
-  const [barangay, setBarangay] = useState(existing?.name ?? residence?.barangay ?? '');
+  const [region, setRegion] = useState(residence?.region?.trim() || (existing ? regionName(existing) : ''));
+  const [city, setCity] = useState(residence?.city?.trim() || (existing ? cityName(existing) : ''));
+  const [barangay, setBarangay] = useState(residence?.barangay?.trim() || existing?.name || '');
   const [address, setAddress] = useState(residence?.address ?? '');
-  const [point, setPoint] = useState<Position | null>(residence && existing ? [residence.longitude, residence.latitude] : null);
+  const [point, setPoint] = useState<Position | null>(residence ? [residence.longitude, residence.latitude] : null);
   const [focus, setFocus] = useState<MapFocus | null>(() => point ? near(point) : null);
   const [prompt, setPrompt] = useState(true);
   const [locating, setLocating] = useState(false);
@@ -89,12 +89,7 @@ export function ResidenceLocationForm({ areas, residence, save, onSaved }: {
   const [error, setError] = useState('');
   const regionAreas = areas.filter(area => regionName(area) === region);
   const cityAreas = regionAreas.filter(area => cityName(area) === city);
-  const selectedArea =
-    cityAreas.find(area => area.name === barangay)   // exact barangay match
-    ?? cityAreas[0]                                   // any area in same city
-    ?? regionAreas[0]                                 // any area in same region
-    ?? areas[0]                                       // any active area at all
-    ?? null;
+  const selectedArea = cityAreas.find(area => area.name === barangay);
   const areaId = selectedArea?.id ?? '';
   const outline = boundary?.id === areaId ? boundary.outline : emptyOutline;
   useEffect(() => {

@@ -1,14 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import * as Location from 'expo-location';
-import { useLocalSearchParams } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
 import { supabase } from '@/backend/supabase';
 import { backgroundTrackingActive, startBackgroundTracking, stopBackgroundTracking } from '../data/backgroundTracking';
-import { Platform, Pressable, Text, TextInput, View } from 'react-native';
+import { Platform, Pressable, Text, View } from 'react-native';
 
 import { Card } from '@/shared/components/Card';
 import { StatusBadge } from '@/shared/components/StatusBadge';
 import { SummaryRow } from '@/shared/components/SummaryRow';
 import { TrackingPreview } from '@/shared/components/TrackingPreview';
+import { buildTrackingRoutePath, filterRouteResidences } from '@/shared/utils/residenceFilters';
 import { styles as base } from '@/shared/styles/portal.styles';
 import { useCollectorData } from '../data/useCollectorData';
 import { styles as c } from '../styles/collector.styles';
@@ -23,6 +24,21 @@ function formatElapsed(seconds: number) {
   const mins = String(Math.floor((seconds % 3600) / 60)).padStart(2, '0');
   const secs = String(seconds % 60).padStart(2, '0');
   return `${hrs}:${mins}:${secs}`;
+}
+
+function getStartAvailability(schedule: { collection_date: string; start_time: string } | null) {
+  if (!schedule) return { allowed: true, message: '' };
+  const [year, month, day] = schedule.collection_date.split('-').map(Number);
+  const [hour, minute] = schedule.start_time.split(':').map(Number);
+  const startsAt = new Date(year, month - 1, day, hour, minute);
+  const now = new Date();
+  if (now < startsAt) {
+    return {
+      allowed: false,
+      message: `Available ${startsAt.toLocaleDateString()} at ${startsAt.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`,
+    };
+  }
+  return { allowed: true, message: '' };
 }
 
 export default function ActiveCollectionScreen() {
@@ -41,29 +57,48 @@ export default function ActiveCollectionScreen() {
   } = useCollectorData();
 
   const [selectedAssignmentId, setSelectedAssignmentId] = useState('');
-  const [selectedResidenceId, setSelectedResidenceId] = useState('');
+  const [selectedAssignmentIds, setSelectedAssignmentIds] = useState<string[]>([]);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
-  const [stopNote, setStopNote] = useState('');
   const [gpsState, setGpsState] = useState<GpsState>('standby');
   const [gpsNote, setGpsNote] = useState('');
+  const [gpsSuppressed, setGpsSuppressed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ text: string; isError: boolean } | null>(null);
 
+  const gpsSuppressedRef = useRef(false);
   const sendGpsPingRef = useRef(sendGpsPing);
   useEffect(() => {
     sendGpsPingRef.current = sendGpsPing;
   }, [sendGpsPing]);
 
   const phase: TripPhase = activeTrip ? (activeTrip.status === 'paused' ? 'paused' : 'active') : 'idle';
-  const unstartedAssignments = assignments.filter(item => !item.trip);
-  const targetAssignmentId = activeTrip?.assignment_id ?? (selectedAssignmentId || routeParamId);
+  const selectableAssignments = assignments.filter(item =>
+    item.trip?.status !== 'completed' && item.trip?.status !== 'cancelled' &&
+    item.schedule?.status !== 'completed' && item.schedule?.status !== 'cancelled',
+  );
+  const unstartedAssignments = selectableAssignments.filter(item => !item.trip);
+  const allRoutesView = phase === 'idle' && selectableAssignments.length > 1 && selectedAssignmentId === '__all__';
+  const targetAssignmentId = activeTrip?.assignment_id ??
+    (selectedAssignmentId && selectedAssignmentId !== '__all__' ? selectedAssignmentId : routeParamId);
   const selectedAssignment =
-    assignments.find(item => item.id === targetAssignmentId) ??
+    selectableAssignments.find(item => item.id === targetAssignmentId) ??
     unstartedAssignments[0] ??
-    assignments[0] ??
+    selectableAssignments[0] ??
     null;
+  const liveSelectedAssignmentIds = selectedAssignmentIds.filter(id =>
+    selectableAssignments.some(item => item.id === id),
+  );
+  const selectedMapAssignmentIds = activeTrip
+    ? [...new Set([activeTrip.assignment_id, ...liveSelectedAssignmentIds])]
+    : allRoutesView
+    ? selectableAssignments.map(item => item.id)
+    : selectedAssignmentIds.some(id => selectableAssignments.some(item => item.id === id))
+      ? selectedAssignmentIds.filter(id => selectableAssignments.some(item => item.id === id))
+      : selectedAssignment ? [selectedAssignment.id] : [];
+  const mapAssignments = selectableAssignments.filter(item => selectedMapAssignmentIds.includes(item.id));
 
-  const canStartSelected = Boolean(selectedAssignment && !selectedAssignment.trip);
+  const startAvailability = getStartAvailability(selectedAssignment?.schedule ?? null);
+  const canStartSelected = Boolean(selectedAssignment && !selectedAssignment.trip && startAvailability.allowed);
 
   const routeId = selectedAssignment?.route?.id;
   const [plan, setPlan] = useState<{
@@ -84,13 +119,53 @@ export default function ActiveCollectionScreen() {
   }, [routeId]);
   const itinerary = plan?.routeId === routeId ? plan : null;
   const order = new Map(itinerary?.ids.map((id, index) => [id, index]));
-  const areaResidences = residences.filter(res => res.area_id === selectedAssignment?.area?.id)
-    .sort((a, b) => (order.get(a.id) ?? Infinity) - (order.get(b.id) ?? Infinity) ||
-      a.address.localeCompare(b.address) || a.id.localeCompare(b.id));
-  const stopMarkers = areaResidences.map((res, i) => ({
+  const selectedRouteResidences = filterRouteResidences(residences, {
+    areaId: selectedAssignment?.area?.id ?? selectedAssignment?.route?.area_id,
+    areaName: selectedAssignment?.area?.name,
+    barangays: selectedAssignment?.route?.barangays,
+  }).sort(
+    (a, b) =>
+      (order.get(a.id) ?? Infinity) - (order.get(b.id) ?? Infinity) ||
+      a.address.localeCompare(b.address) ||
+      a.id.localeCompare(b.id),
+  );
+  const mapResidenceById = new Map<string, { residence: (typeof residences)[number]; areaName: string | null }>();
+  for (const item of mapAssignments) {
+    for (const residence of filterRouteResidences(residences, {
+      areaId: item.area?.id ?? item.route?.area_id,
+      areaName: item.area?.name,
+      barangays: item.route?.barangays,
+    })) {
+      if (!mapResidenceById.has(residence.id)) {
+        mapResidenceById.set(residence.id, { residence, areaName: item.area?.name ?? null });
+      }
+    }
+  }
+  const selectedMapResidenceItems = [...mapResidenceById.values()];
+  const selectedMapResidences = selectedMapResidenceItems.map(item => item.residence);
+  const loggerResidenceItems = allRoutesView || mapAssignments.length > 1
+    ? selectedMapResidenceItems
+    : selectedRouteResidences.map(residence => ({ residence, areaName: selectedAssignment?.area?.name ?? null }));
+  const tripLogs = activeTrip ? logs.filter(log => log.trip_id === activeTrip.id) : [];
+  const loggedResidenceIds = new Set(tripLogs.map(log => log.residence_id).filter((id): id is string => Boolean(id)));
+  const completedLoggerStopCount = loggerResidenceItems.filter(item => loggedResidenceIds.has(item.residence.id)).length;
+  const nextLoggerResidence = loggerResidenceItems.find(item => !loggedResidenceIds.has(item.residence.id));
+  const areaResidences = allRoutesView || mapAssignments.length > 1 ? selectedMapResidences : selectedRouteResidences;
+  const stopMarkers = selectedMapResidences.map((res, i) => ({
     id: res.id, latitude: res.latitude, longitude: res.longitude, title: (i + 1) + '. ' + res.address, kind: 'home' as const,
   }));
-  const path = itinerary?.path.length ? itinerary.path : stopMarkers;
+  const path = allRoutesView || mapAssignments.length > 1
+    ? buildTrackingRoutePath([], stopMarkers)
+    : itinerary?.path.length ? itinerary.path : stopMarkers;
+  const routeMapMessage = allRoutesView || mapAssignments.length > 1
+    ? 'Connected route through the selected assigned areas.'
+    : !selectedAssignment
+    ? 'No assigned route is available to display.'
+    : areaResidences.length === 0
+      ? 'No registered pickup locations are available for this route.'
+      : routeError
+        ? 'Pickup locations are shown in address order because route directions are unavailable.'
+        : 'Assigned route and registered pickup locations';
   const tripId = activeTrip?.id;
   const truckId = activeTrip?.truck_id;
   const [backgroundTrip, setBackgroundTrip] = useState('');
@@ -115,12 +190,15 @@ export default function ActiveCollectionScreen() {
       setGpsNote(error instanceof Error ? error.message : 'Could not start background tracking.');
     } finally { setBusy(false); }
   }
-  const activeResidence =
-    areaResidences.find(res => res.id === selectedResidenceId) ?? areaResidences[0] ?? null;
+  const activeResidence = nextLoggerResidence?.residence ?? null;
 
   const activeLocation =
     truckLocations.find(loc => activeTrip && loc.trip_id === activeTrip.id) ?? null;
-  const tripLogs = activeTrip ? logs.filter(log => log.trip_id === activeTrip.id) : logs.slice(0, 5);
+  const completeLabel = selectedMapAssignmentIds.length > 1
+    ? 'Complete Collection'
+    : selectedAssignment?.route?.barangays && selectedAssignment.route.barangays.length > 1
+      ? 'Complete Route'
+      : `Complete ${selectedAssignment?.area?.name ?? 'Area'}`;
   const residenceAddressById = new Map(residences.map(r => [r.id, r.address]));
 
   // Real-time elapsed timer synced to DB started_at
@@ -137,7 +215,7 @@ export default function ActiveCollectionScreen() {
 
   // Automatic real-time device/browser GPS streaming while trip is active
   useEffect(() => {
-    if (phase !== 'active' || !tripId || !truckId || background) return;
+    if (phase !== 'active' || !tripId || !truckId || background || gpsSuppressed) return;
     const ids = { tripId, truckId };
 
     let cancelled = false;
@@ -145,7 +223,7 @@ export default function ActiveCollectionScreen() {
 
 
     async function publishFix(coords: Location.LocationObjectCoords) {
-      if (cancelled) return;
+      if (cancelled || gpsSuppressedRef.current) return;
       try {
         await sendGpsPingRef.current({
           ...ids,
@@ -155,12 +233,12 @@ export default function ActiveCollectionScreen() {
           speed: coords.speed,
           heading: coords.heading,
         });
-        if (!cancelled) {
+        if (!cancelled && !gpsSuppressedRef.current) {
           setGpsState('streaming');
           setGpsNote('');
         }
       } catch (err) {
-        if (!cancelled) {
+        if (!cancelled && !gpsSuppressedRef.current) {
           setGpsState('error');
           setGpsNote(err instanceof Error ? err.message : 'Could not publish GPS.');
         }
@@ -209,7 +287,7 @@ export default function ActiveCollectionScreen() {
       cancelled = true;
       subscription?.remove();
     };
-  }, [phase, tripId, truckId, background]);
+  }, [phase, tripId, truckId, background, gpsSuppressed]);
 
   async function handleTransition(next: ActivePhase) {
     if (!selectedAssignment) {
@@ -219,23 +297,36 @@ export default function ActiveCollectionScreen() {
     setBusy(true);
     setFeedback(null);
     try {
+      if (activeTrip && next !== 'active') {
+        gpsSuppressedRef.current = true;
+        setGpsSuppressed(true);
+        setBackgroundTrip('');
+        await stopBackgroundTracking();
+      }
       if (next === 'active' && !activeTrip) {
         if (selectedAssignment.trip) {
           setFeedback({ text: 'This assignment already has a recorded trip.', isError: true });
+          return;
+        }
+        if (!startAvailability.allowed) {
+          setFeedback({ text: `This assignment cannot start yet. ${startAvailability.message}.`, isError: true });
           return;
         }
         await startTrip(selectedAssignment.id, selectedAssignment.truck_id);
         setFeedback({ text: 'Collection trip started — live GPS enabled.', isError: false });
       } else if (activeTrip) {
         await setTripStatus(activeTrip.id, next);
+        if (next === 'active') {
+          gpsSuppressedRef.current = false;
+          setGpsSuppressed(false);
+        }
         if (next !== 'active') {
           setBackgroundTrip('');
           setGpsState('standby');
           await stopBackgroundTracking();
         }
         if (next === 'completed') {
-          setSelectedAssignmentId('');
-          setSelectedResidenceId('');
+          setSelectedAssignmentId('__all__');
         }
         setFeedback({
           text:
@@ -246,8 +337,13 @@ export default function ActiveCollectionScreen() {
                 : 'Collection route resumed.',
           isError: false,
         });
+        if (next === 'completed') router.replace('/collector/history');
       }
     } catch (error) {
+      if (activeTrip?.status === 'active') {
+        gpsSuppressedRef.current = false;
+        setGpsSuppressed(false);
+      }
       setFeedback({
         text: error instanceof Error ? error.message : 'Could not update collection trip.',
         isError: true,
@@ -301,7 +397,7 @@ export default function ActiveCollectionScreen() {
       return;
     }
     if (!activeResidence) {
-      setFeedback({ text: 'No registered residence found in this service area.', isError: true });
+      setFeedback({ text: 'No unreported stops remain in the selected areas.', isError: true });
       return;
     }
     setBusy(true);
@@ -311,10 +407,18 @@ export default function ActiveCollectionScreen() {
         tripId: activeTrip.id,
         residenceId: activeResidence.id,
         status,
-        remarks: stopNote,
       });
-      setStopNote('');
-      setFeedback({ text: `Logged "${activeResidence.address}" as ${status}.`, isError: false });
+      const allStopsComplete = loggerResidenceItems.every(item =>
+        item.residence.id === activeResidence.id || loggedResidenceIds.has(item.residence.id),
+      );
+      if (allStopsComplete) {
+        await setTripStatus(activeTrip.id, 'completed');
+        setSelectedAssignmentId('__all__');
+        setFeedback({ text: 'All selected stops are recorded. Collection completed.', isError: false });
+        router.replace('/collector/history');
+      } else {
+        setFeedback({ text: `Logged "${activeResidence.address}" as ${status}. Moving to the next stop.`, isError: false });
+      }
     } catch (error) {
       setFeedback({
         text: error instanceof Error ? error.message : 'Could not record stop check-in.',
@@ -356,7 +460,11 @@ export default function ActiveCollectionScreen() {
         </View>
         <Text style={c.heroTimer}>{phase === 'idle' ? '00:00:00' : formatElapsed(elapsedSeconds)}</Text>
         <Text style={c.heroTitle}>
-          {selectedAssignment?.route?.route_name ?? 'No Assignment Selected'}
+          {allRoutesView
+            ? 'All Assigned Areas'
+            : selectedMapAssignmentIds.length > 1
+              ? `Collection Across ${selectedMapAssignmentIds.length} Areas`
+              : selectedAssignment?.route?.route_name ?? 'No Assignment Selected'}
         </Text>
         <Text style={c.heroSub}>
           {[
@@ -384,7 +492,9 @@ export default function ActiveCollectionScreen() {
               ]}
             >
               <Text style={c.heroCtaText}>
-                {selectedAssignment?.trip
+                {!startAvailability.allowed
+                    ? startAvailability.message
+                  : selectedAssignment?.trip
                   ? `Shift ${selectedAssignment.trip.status}`
                   : 'Start Collection'}
               </Text>
@@ -406,7 +516,7 @@ export default function ActiveCollectionScreen() {
                 onPress={() => handleTransition('completed')}
                 style={({ pressed }) => [c.actionComplete, (pressed || busy) && base.buttonPressed]}
               >
-                <Text style={c.actionTextWhite}>Complete Route</Text>
+                <Text style={c.actionTextWhite}>{completeLabel}</Text>
               </Pressable>
             </>
           )}
@@ -426,7 +536,7 @@ export default function ActiveCollectionScreen() {
                 onPress={() => handleTransition('completed')}
                 style={({ pressed }) => [c.actionComplete, (pressed || busy) && base.buttonPressed]}
               >
-                <Text style={c.actionTextWhite}>Complete Route</Text>
+                <Text style={c.actionTextWhite}>{completeLabel}</Text>
               </Pressable>
             </>
           )}
@@ -440,7 +550,11 @@ export default function ActiveCollectionScreen() {
 
       <Card title="Live GPS Telemetry">
         <TrackingPreview
-          path={path}
+          path={
+            activeLocation && path.length > 0
+              ? [{ latitude: activeLocation.latitude, longitude: activeLocation.longitude }, ...path]
+              : path
+          }
           markers={[
             ...(activeLocation
               ? [
@@ -457,11 +571,19 @@ export default function ActiveCollectionScreen() {
             ...stopMarkers,
           ]}
           message={
-            activeLocation
-              ? `Lat ${activeLocation.latitude.toFixed(5)}, Lng ${activeLocation.longitude.toFixed(5)} · ${new Date(activeLocation.updated_at).toLocaleTimeString()}`
+            allRoutesView
+              ? routeMapMessage
+              : activeLocation
+              ? `Truck location updated ${new Date(activeLocation.updated_at).toLocaleTimeString()}`
               : phase === 'active'
-                ? 'Acquiring live GPS fix from device…'
-                : 'Start collection to stream live GPS automatically.'
+                ? gpsState === 'denied'
+                  ? 'Location permission is off. Route and pickup locations are still shown.'
+                  : gpsState === 'error'
+                    ? 'GPS update failed. Route and pickup locations are still shown.'
+                    : gpsState === 'requesting'
+                      ? 'Getting GPS location. Route and pickup locations are shown below.'
+                      : 'Waiting for a GPS update. Route and pickup locations are shown below.'
+                : routeMapMessage
           }
         >
           <View style={c.gpsBadgeOverlay}>
@@ -476,7 +598,16 @@ export default function ActiveCollectionScreen() {
             <Text style={base.secondaryButtonText}>{background ? 'Background GPS enabled' : 'Enable background GPS'}</Text>
           </Pressable>
         )}
-        {!!gpsNote && <Text style={base.errorText}>{gpsNote}</Text>}
+        {!!gpsNote && (
+          <View accessibilityRole="alert" style={{ gap: 6 }}>
+            <Text style={gpsState === 'denied' ? base.muted : base.errorText}>{gpsNote}</Text>
+            {gpsState === 'denied' && Platform.OS !== 'web' && (
+              <Text style={base.muted}>
+                You can continue viewing the assigned route and pickup locations. Enable location access in your device settings to share live GPS.
+              </Text>
+            )}
+          </View>
+        )}
 
         <Pressable
           accessibilityRole="button"
@@ -496,22 +627,40 @@ export default function ActiveCollectionScreen() {
         />
       </Card>
 
-      {assignments.length > 1 && phase === 'idle' && (
-        <Card title="Select Assigned Route">
+      {selectableAssignments.length > 1 && phase === 'idle' && (
+        <Card title={allRoutesView ? 'All Assigned Areas' : 'Select Assigned Areas'}>
+          <Text style={base.muted}>Select multiple areas to connect their pickup locations on the map.</Text>
           <View style={base.chipRow}>
-            {assignments.map(item => {
-              const selected = item.id === selectedAssignment?.id;
-              const done = Boolean(item.trip);
+            <Pressable
+              accessibilityRole="checkbox"
+              accessibilityState={{ checked: allRoutesView }}
+              onPress={() => {
+                setSelectedAssignmentId('__all__');
+                setSelectedAssignmentIds(selectableAssignments.map(item => item.id));
+              }}
+              style={[base.chip, allRoutesView && base.chipSelected]}
+            >
+              <Text style={[base.chipText, allRoutesView && base.chipTextSelected]}>All Areas</Text>
+            </Pressable>
+            {selectableAssignments.map(item => {
+              const selected = selectedMapAssignmentIds.includes(item.id);
               return (
                 <Pressable
                   key={item.id}
-                  accessibilityRole="button"
-                  onPress={() => setSelectedAssignmentId(item.id)}
-                  style={[base.chip, selected && base.chipSelected, done && { opacity: 0.6 }]}
+                  accessibilityRole="checkbox"
+                  accessibilityState={{ checked: selected }}
+                  onPress={() => {
+                    const nextIds = selected
+                      ? selectedMapAssignmentIds.filter(id => id !== item.id)
+                      : [...selectedMapAssignmentIds, item.id];
+                    const safeNextIds = nextIds.length > 0 ? nextIds : [item.id];
+                    setSelectedAssignmentIds(safeNextIds);
+                    setSelectedAssignmentId(safeNextIds.includes(item.id) ? item.id : safeNextIds[0]);
+                  }}
+                  style={[base.chip, selected && base.chipSelected]}
                 >
                   <Text style={[base.chipText, selected && base.chipTextSelected]}>
-                    {item.route?.route_name ?? item.schedule?.collection_date ?? 'Assignment'}
-                    {done ? ` (${item.trip?.status})` : ''}
+                    {item.area?.name ?? item.route?.route_name ?? item.schedule?.collection_date ?? 'Assignment'}
                   </Text>
                 </Pressable>
               );
@@ -521,34 +670,27 @@ export default function ActiveCollectionScreen() {
       )}
 
       <Card title="Stop Check-In Logger">
-        {areaResidences.length === 0 ? (
+        {activeTrip && loggerResidenceItems.length > 0 && !activeResidence ? (
+          <Text style={base.successText}>All selected stops are recorded.</Text>
+        ) : loggerResidenceItems.length === 0 ? (
           <Text style={base.muted}>No registered residences found in this service area yet.</Text>
         ) : (
           <>
-            <Text style={base.fieldLabel}>Select household stop</Text>
-            <View style={base.chipRow}>
-              {areaResidences.map((res, index) => {
-                const selected = res.id === activeResidence?.id;
-                return (
-                  <Pressable
-                    key={res.id}
-                    accessibilityRole="button"
-                    onPress={() => setSelectedResidenceId(res.id)}
-                    style={[base.chip, selected && base.chipSelected]}
-                  >
-                    <Text style={[base.chipText, selected && base.chipTextSelected]}>{index + 1}. {res.address}</Text>
-                  </Pressable>
-                );
-              })}
+            <Text style={base.fieldLabel}>{activeTrip ? 'Next household stop' : 'First household stop'}</Text>
+            {(allRoutesView || mapAssignments.length > 1) && (
+              <Text style={base.muted}>
+                {activeTrip
+                  ? `Stop ${completedLoggerStopCount + 1} of ${loggerResidenceItems.length} across ${mapAssignments.length} selected areas.`
+                  : `Stops across ${mapAssignments.length} selected areas. Start collection to enable check-ins.`}
+              </Text>
+            )}
+            <View style={base.chip}>
+              <Text style={base.chipText}>
+                {activeTrip ? completedLoggerStopCount + 1 : 1}. {loggerResidenceItems.find(item => item.residence.id === activeResidence?.id)?.areaName
+                  ? `${loggerResidenceItems.find(item => item.residence.id === activeResidence?.id)?.areaName} · `
+                  : ''}{activeResidence?.address}
+              </Text>
             </View>
-            <TextInput
-              accessibilityLabel="Stop remarks"
-              placeholder="Remarks (optional)"
-              placeholderTextColor="#616561"
-              value={stopNote}
-              onChangeText={setStopNote}
-              style={base.textInput}
-            />
             <View style={c.stopBtnRow}>
               <Pressable
                 accessibilityRole="button"
@@ -586,7 +728,7 @@ export default function ActiveCollectionScreen() {
                 style={[base.line, index === Math.min(tripLogs.length, 6) - 1 && base.lineLast]}
               >
                 <Text style={base.label}>
-                  {residenceAddressById.get(stop.residence_id) ?? 'Residence'} ·{' '}
+                  {(stop.residence_id ? residenceAddressById.get(stop.residence_id) : null) ?? 'Residence'} ·{' '}
                   {new Date(stop.collected_at).toLocaleTimeString()}
                 </Text>
                 <StatusBadge status={stop.status} />

@@ -43,7 +43,7 @@ export default function ResidentHistoryScreen() {
           pastSchedules.map((item, index) => (
             <View key={item.id} style={[s.listItem, index === pastSchedules.length - 1 && s.lineLast]}>
               <View style={s.spread}>
-                <Text style={s.itemTitle}>{item.waste_type} · {item.routeName}</Text>
+                <Text style={s.itemTitle}>{item.routeName}</Text>
                 <StatusBadge status={item.status} />
               </View>
               <SummaryRow label="Date" value={item.collection_date} last />

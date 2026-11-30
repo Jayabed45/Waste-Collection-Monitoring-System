@@ -1,8 +1,10 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { isPinnedResidentLocation } from '@/shared/utils/residenceFilters';
 import type { Database } from '../database.types';
 
 type Client = SupabaseClient<Database>;
 type Tables = Database['public']['Tables'];
+let lastProximityDeliveryAttempt = 0;
 
 export type CollectorAssignment = Tables['assignments']['Row'] & {
   schedule: Tables['schedules']['Row'] | null;
@@ -42,13 +44,13 @@ export async function fetchCollectorSnapshot(client: Client, collectorId: string
     client.from('areas').select('*'),
     client.from('trucks').select('*'),
     client.from('collection_trips').select('*').eq('collector_id', collectorId).order('started_at', { ascending: false }),
-    client.from('collection_logs').select('*').order('collected_at', { ascending: false }).limit(30),
+    client.from('collection_logs').select('*').order('collected_at', { ascending: false }).limit(500),
     client.from('truck_locations').select('*').order('updated_at', { ascending: false }),
     client.from('residences').select('*').order('address', { ascending: true }),
     client.from('announcements').select('*').eq('is_published', true).order('published_at', { ascending: false }).limit(5),
   ]);
 
-  if (assignmentsRes.error || tripsRes.error) throw new Error('Collector data unavailable');
+  if (assignmentsRes.error || tripsRes.error || logsRes.error) throw new Error('Collector data unavailable');
 
   const scheduleMap = new Map((schedulesRes.data ?? []).map(row => [row.id, row]));
   const routeMap = new Map((routesRes.data ?? []).map(row => [row.id, row]));
@@ -72,12 +74,14 @@ export async function fetchCollectorSnapshot(client: Client, collectorId: string
     assignments.find(item => item.truck)?.truck ??
     null;
 
+  const pinnedResidences = (residencesRes.data ?? []).filter(isPinnedResidentLocation);
+
   return {
     assignments,
     trips,
     logs: logsRes.data ?? [],
     truckLocations: locationsRes.data ?? [],
-    residences: residencesRes.data ?? [],
+    residences: pinnedResidences,
     announcements: announcementsRes.data ?? [],
     activeTrip,
     primaryTruck,
@@ -164,13 +168,29 @@ export async function publishTruckLocation(
         accuracy,
         speed,
         heading,
-        updated_at: new Date().toISOString(),
       },
       { onConflict: 'truck_id' },
     )
     .select('*')
     .single();
-  if (error || !data) throw new Error(error?.message || 'Could not update live truck location.');
+  if (error || !data) {
+    const message = error?.message ?? '';
+    if (/inactive trip or invalid sample timestamp/i.test(message)) {
+      throw new Error(
+        'The connected Supabase database still has the old GPS validation trigger. Apply migrations 20261130000200 and 20261130000300 to this project, then restart the collection trip.',
+      );
+    }
+    throw new Error(message || 'Could not update live truck location.');
+  }
+
+  if (Date.now() - lastProximityDeliveryAttempt >= 15_000) {
+    lastProximityDeliveryAttempt = Date.now();
+    void client.functions.invoke('deliver-proximity-notices', { body: { tripId: input.tripId } })
+      .then(({ error: deliveryError }) => {
+        if (deliveryError) console.warn('Resident proximity push delivery failed:', deliveryError.message);
+      })
+      .catch(error => console.warn('Resident proximity push delivery failed:', error));
+  }
   return data;
 }
 
@@ -183,12 +203,18 @@ export async function recordStopLog(
     remarks?: string;
   },
 ): Promise<Tables['collection_logs']['Row']> {
+  const { data: residence } = await client
+    .from('residences')
+    .select('address')
+    .eq('id', input.residenceId)
+    .maybeSingle();
   const { data, error } = await client
     .from('collection_logs')
     .upsert(
       {
         trip_id: input.tripId,
         residence_id: input.residenceId,
+        residence_address: residence?.address ?? null,
         status: input.status,
         remarks: input.remarks?.trim() || null,
         collected_at: new Date().toISOString(),

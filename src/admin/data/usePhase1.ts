@@ -3,7 +3,7 @@
  * Exposes full Create, Read, Update, Delete actions across collectors,
  * trucks, barangays/areas, routes, schedules, and assignments.
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useFocusEffect } from 'expo-router';
 
 import {
@@ -24,6 +24,7 @@ import {
   fetchRoutes,
   fetchTrucks,
   inviteCollectorByEmail,
+  syncAreasAndRoutesFromResidences,
   toggleAreaActive,
   toggleRouteActive,
   updateArea,
@@ -63,6 +64,7 @@ export function usePhase1(scope: LoadTarget = 'all') {
   const [failed, setFailed] = useState(false);
 
   const [loadError, setLoadError] = useState('');
+  const syncingRef = useRef(false);
 
   const load = useCallback(async (target: LoadTarget = scope) => {
     if (scope !== 'all' && target !== scope) return;
@@ -74,6 +76,14 @@ export function usePhase1(scope: LoadTarget = 'all') {
     setLoading(true);
     try {
       const all = target === 'all';
+      if ((all || target === 'areas' || target === 'routes') && !syncingRef.current) {
+        syncingRef.current = true;
+        try {
+          await syncAreasAndRoutesFromResidences(supabase);
+        } finally {
+          syncingRef.current = false;
+        }
+      }
       await Promise.all([
         all || target === 'collectors' ? fetchCollectors(supabase).then(setCollectors) : Promise.resolve(),
         all || target === 'trucks' ? fetchTrucks(supabase).then(setTrucks) : Promise.resolve(),
@@ -117,6 +127,10 @@ export function usePhase1(scope: LoadTarget = 'all') {
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'assignments' }, () => {
         void load('assignments');
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'residences' }, () => {
+        void load('areas');
+        void load('routes');
       })
       .subscribe();
 
@@ -230,7 +244,7 @@ export function usePhase1(scope: LoadTarget = 'all') {
   // ── Schedule actions ─────────────────────────────────────────────────────
   async function addSchedule(input: Omit<ScheduleInput, 'created_by'>) {
     if (!supabase || !profile) throw new Error('Sign in as administrator.');
-    await createSchedule(supabase, { ...input, created_by: profile.id });
+    return createSchedule(supabase, { ...input, created_by: profile.id });
   }
 
   async function editSchedule(

@@ -1,7 +1,6 @@
 import { useState } from 'react';
-import { Alert } from 'react-native';
 import { router } from 'expo-router';
-import { Pressable, Text } from 'react-native';
+import { Alert, Pressable, Text } from 'react-native';
 
 import { FormModal } from '@/admin/components/FormModal';
 import { ResidenceLocationForm } from '../components/ResidenceLocationForm';

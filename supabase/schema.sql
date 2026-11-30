@@ -64,10 +64,13 @@ create table public.routes (
 );
 create table public.schedules (
   id uuid primary key default gen_random_uuid(), route_id uuid not null references public.routes(id), collection_date date not null,
-  start_time time not null, end_time time not null check(end_time>start_time), waste_type text not null check(trim(waste_type)<>''),
+  start_time time not null, end_time time not null check(end_time>start_time), waste_type text not null default 'Unspecified' check(trim(waste_type)<>''),
   status public.schedule_status not null default 'scheduled', created_by uuid not null references public.profiles(id),
-  created_at timestamptz not null default now(), unique(route_id,collection_date,start_time)
+  created_at timestamptz not null default now()
 );
+create unique index schedules_one_scheduled_slot
+  on public.schedules(route_id,collection_date,start_time)
+  where status = 'scheduled';
 create table public.assignments (
   id uuid primary key default gen_random_uuid(), collector_id uuid not null references public.profiles(id), truck_id uuid not null references public.trucks(id),
   schedule_id uuid not null references public.schedules(id), assigned_by uuid not null references public.profiles(id),
@@ -89,10 +92,11 @@ create table public.truck_locations (
   longitude double precision not null check (longitude between -180 and 180),
   location extensions.geography(Point,4326) generated always as
     (extensions.st_setsrid(extensions.st_makepoint(longitude,latitude),4326)::extensions.geography) stored, speed double precision check(speed>=0 and speed<'Infinity'), heading double precision check(heading>=0 and heading<360),
-  accuracy double precision not null check(accuracy between 0 and 100), updated_at timestamptz not null
+  accuracy double precision not null check(accuracy between 0 and 100), updated_at timestamptz not null default clock_timestamp()
 );
 create table public.collection_logs (
-  id uuid primary key default gen_random_uuid(), trip_id uuid not null references public.collection_trips(id), residence_id uuid not null references public.residences(id),
+  id uuid primary key default gen_random_uuid(), trip_id uuid not null references public.collection_trips(id), residence_id uuid references public.residences(id) on delete set null,
+  residence_address text,
   status public.log_status not null, remarks text, collected_at timestamptz not null default now(), unique(trip_id,residence_id)
 );
 create table public.push_tokens (
@@ -209,16 +213,60 @@ end $$;
 create trigger validate_assignment before insert or update on public.assignments for each row execute function app_private.validate_assignment();
 
 create function app_private.validate_location() returns trigger language plpgsql security definer set search_path='' as $$
+declare
+ trip public.collection_trips%rowtype;
+ database_time timestamptz;
 begin
- perform 1 from public.collection_trips where id=new.trip_id and truck_id=new.truck_id and status='active'
- and started_at<=new.updated_at for share;
- if not found or new.updated_at>clock_timestamp()+interval '30 seconds' or
- (tg_op='UPDATE' and new.updated_at<=old.updated_at) then
-  raise exception 'Inactive trip or invalid sample timestamp' using errcode='23514';
+ select * into trip from public.collection_trips
+ where id=new.trip_id and truck_id=new.truck_id and status='active' for share;
+ if not found then
+  raise exception 'Location requires an active trip for this truck' using errcode='23514';
+ end if;
+ database_time := clock_timestamp();
+ if tg_op='UPDATE' then
+  new.updated_at := greatest(database_time,trip.started_at+interval '1 microsecond',old.updated_at+interval '1 microsecond');
+ else
+  new.updated_at := greatest(database_time,trip.started_at+interval '1 microsecond');
  end if;
  return new;
 end $$;
 create trigger validate_location before insert or update on public.truck_locations for each row execute function app_private.validate_location();
+
+create function app_private.queue_proximity_notice()
+returns trigger language plpgsql security definer set search_path='' as $$
+declare
+ service_area_id uuid;
+ speed_kmh numeric;
+begin
+ select r.area_id into service_area_id
+ from public.collection_trips t
+ join public.assignments a on a.id=t.assignment_id
+ join public.schedules s on s.id=a.schedule_id
+ join public.routes r on r.id=s.route_id
+ where t.id=new.trip_id and t.truck_id=new.truck_id and t.status='active';
+ if service_area_id is null then return new; end if;
+ speed_kmh := case when new.speed is not null and new.speed>=1 then least(new.speed*3.6,80) else 20 end;
+
+ with nearby as (
+   select h.resident_id,extensions.st_distance(h.location,new.location) as distance_m
+   from public.residences h
+   join public.profiles p on p.id=h.resident_id
+   where h.area_id=service_area_id and p.role='resident' and p.status='active'
+     and extensions.st_dwithin(h.location,new.location,2000)
+ )
+ insert into public.notifications(user_id,trip_id,title,message,type)
+ select nearby.resident_id,new.trip_id,'Collection truck approaching',
+   'The collection truck is ' || case
+     when nearby.distance_m<1000 then round(nearby.distance_m)::integer::text || ' m away'
+     else trim(to_char(nearby.distance_m/1000,'FM999990.0')) || ' km away' end ||
+   '. Estimated arrival: about ' || greatest(1,ceil((nearby.distance_m/1000/speed_kmh)*60))::integer::text || ' min.',
+   'proximity'
+ from nearby
+ on conflict (user_id,trip_id) where type='proximity' do nothing;
+ return new;
+end $$;
+create trigger queue_proximity_notice after insert or update of latitude,longitude,speed on public.truck_locations
+for each row execute function app_private.queue_proximity_notice();
 
 grant select on public.admin_users to authenticated;
 grant select on public.profiles,public.areas,public.residences,public.trucks,public.routes,public.schedules,public.assignments,public.collection_trips,public.truck_locations,public.collection_logs,public.push_tokens,public.notifications,public.reports,public.announcements to authenticated;
@@ -255,7 +303,8 @@ create policy route_read on public.routes for select to authenticated using (
  exists(select from public.schedules s where s.route_id=routes.id and app_private.can_read_schedule(s.id)));
 create policy schedule_read on public.schedules for select to authenticated using (app_private.can_read_schedule(id));
 create policy assignment_read on public.assignments for select to authenticated using
- (collector_id=(select auth.uid()) and (select app_private.active_role())='collector');
+ ((collector_id=(select auth.uid()) and (select app_private.active_role())='collector') or
+  ((select app_private.active_role())='resident' and app_private.can_read_schedule(schedule_id)));
 create policy truck_read on public.trucks for select to authenticated using
  (exists(select from public.assignments a where a.truck_id=trucks.id and a.collector_id=(select auth.uid())));
 create policy residence_read on public.residences for select to authenticated using
@@ -283,7 +332,7 @@ create policy location_write on public.truck_locations for insert to authenticat
 create policy location_update on public.truck_locations for update to authenticated using
  ((select app_private.active_role())='collector' and exists(select from public.collection_trips t where t.id=trip_id and t.truck_id=truck_id and t.collector_id=(select auth.uid()) and t.status='active')) with check
  ((select app_private.active_role())='collector' and exists(select from public.collection_trips t where t.id=trip_id and t.truck_id=truck_id and t.collector_id=(select auth.uid()) and t.status='active'));
-grant insert(trip_id,residence_id,status,remarks),update(trip_id,residence_id,status,remarks,collected_at) on public.collection_logs to authenticated;
+grant insert(trip_id,residence_id,residence_address,status,remarks),update(trip_id,residence_id,residence_address,status,remarks,collected_at) on public.collection_logs to authenticated;
 create policy log_read on public.collection_logs for select to authenticated using
  ((select app_private.active_role())='admin' or exists(select from public.collection_trips t where t.id=trip_id and t.collector_id=(select auth.uid())) or ((select app_private.active_role())='resident' and exists(select from public.residences r where r.id=residence_id and r.resident_id=(select auth.uid()))));
 create policy log_write on public.collection_logs for insert to authenticated with check
@@ -293,6 +342,12 @@ create policy log_update on public.collection_logs for update to authenticated u
  ((select app_private.active_role())='collector' and exists(select from public.collection_trips t where t.id=trip_id and t.collector_id=(select auth.uid()) and t.status in ('active','paused')));
 create policy token_read on public.push_tokens for select to authenticated using
  (user_id=(select auth.uid()) and (select app_private.active_role()) is not null);
+grant insert(user_id,expo_push_token,platform),update(expo_push_token,platform,is_active) on public.push_tokens to authenticated;
+create policy token_register on public.push_tokens for insert to authenticated with check
+ (user_id=(select auth.uid()) and (select app_private.active_role())='resident');
+create policy token_update on public.push_tokens for update to authenticated using
+ (user_id=(select auth.uid()) and (select app_private.active_role())='resident') with check
+ (user_id=(select auth.uid()) and (select app_private.active_role())='resident');
 create policy notice_read on public.notifications for select to authenticated using
  (user_id=(select auth.uid()) and (select app_private.active_role()) is not null);
 grant update(is_read) on public.notifications to authenticated;
@@ -316,11 +371,26 @@ language sql stable security invoker set search_path='' as $$
  select (select count(*) from public.collection_logs where status='collected' and
  (collected_at at time zone 'Asia/Manila')::date=(now() at time zone 'Asia/Manila')::date),
  (select count(*) from public.profiles where role='resident' and status='active'),
- (select count(*) from public.routes),
+ (select count(*) from public.routes rt
+   join public.areas a on a.id=rt.area_id
+   where rt.is_active and a.is_active and exists (
+     select 1 from public.residences r
+     where r.area_id=a.id and not (r.latitude=0 and r.longitude=0)
+   )),
  (select count(*) from public.collection_trips where status='active')
  where (select app_private.active_role())='admin'
 $$;
 revoke all on function public.dashboard_totals() from public, anon;
 grant execute on function public.dashboard_totals() to authenticated;
+do $$
+begin
+ if not exists (select from pg_publication where pubname='supabase_realtime') then
+   create publication supabase_realtime;
+ end if;
+ if not exists (select from pg_publication_tables where pubname='supabase_realtime'
+                and schemaname='public' and tablename='notifications') then
+   alter publication supabase_realtime add table public.notifications;
+ end if;
+end $$;
 commit;
 

@@ -107,7 +107,8 @@ export type Database = {
         Row: {
           id: string;
           trip_id: string;
-          residence_id: string;
+          residence_id: string | null;
+          residence_address: string | null;
           status: Database['public']['Enums']['log_status'];
           remarks: string | null;
           collected_at: string;
@@ -115,7 +116,8 @@ export type Database = {
         Insert: {
           id?: string;
           trip_id: string;
-          residence_id: string;
+          residence_id?: string | null;
+          residence_address?: string | null;
           status: Database['public']['Enums']['log_status'];
           remarks?: string | null;
           collected_at?: string;
@@ -123,7 +125,8 @@ export type Database = {
         Update: {
           id?: string;
           trip_id?: string;
-          residence_id?: string;
+          residence_id?: string | null;
+          residence_address?: string | null;
           status?: Database['public']['Enums']['log_status'];
           remarks?: string | null;
           collected_at?: string;
@@ -344,7 +347,7 @@ export type Database = {
         Update: {
           id?: string;
           resident_id?: string;
-          area_id?: string;
+          area_id?: string | null;
           address?: string;
           region?: string | null;
           city?: string | null;
@@ -410,7 +413,7 @@ export type Database = {
           collection_date: string;
           start_time: string;
           end_time: string;
-          waste_type: string;
+          waste_type?: string;
           status?: Database['public']['Enums']['schedule_status'];
           created_by: string;
           created_at?: string;
@@ -452,7 +455,7 @@ export type Database = {
           speed?: number | null;
           heading?: number | null;
           accuracy: number;
-          updated_at: string;
+          updated_at?: string;
         };
         Update: {
           truck_id?: string;

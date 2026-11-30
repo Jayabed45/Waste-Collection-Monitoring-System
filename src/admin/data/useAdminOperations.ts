@@ -19,6 +19,8 @@ const emptyOps: AdminOperations = {
   residences: [],
   areas: [],
   reports: [],
+  collectionLogs: [],
+  completedTrips: [],
 };
 
 export function useAdminOperations() {
@@ -27,19 +29,19 @@ export function useAdminOperations() {
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (silent = false) => {
     if (!supabase) {
       setLoading(false);
       return;
     }
-    setLoading(true);
+    if (!silent) setLoading(true);
     try {
       setData(await fetchAdminOperations(supabase));
       setFailed(false);
     } catch {
       setFailed(true);
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, []);
 
@@ -64,11 +66,17 @@ export function useAdminOperations() {
       .on('postgres_changes', { event: '*', schema: 'public', table: 'reports' }, () => {
         void load();
       })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'truck_locations' }, () => {
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'residences' }, () => {
         void load();
       })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'collection_trips' }, () => {
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'collection_logs' }, () => {
         void load();
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'truck_locations' }, () => {
+        void load(true);
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'collection_trips' }, () => {
+        void load(true);
       })
       .subscribe();
 

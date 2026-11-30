@@ -7,6 +7,7 @@ import { PageHeading } from '../components/PageHeading';
 import { useAdminOperations } from '../data/useAdminOperations';
 import { usePhase1 } from '../data/usePhase1';
 import { forest, green, ink, mutedInk, styles as s } from '../styles/admin.styles';
+import { filterRouteResidences } from '@/shared/utils/residenceFilters';
 
 type ManageRow = {
   title: string;
@@ -131,11 +132,22 @@ const ls = StyleSheet.create({
 
 export default function ManageHubScreen() {
   const { collectors, trucks, areas, routes, assignments, loading } = usePhase1();
-  const { schedules } = useAdminOperations();
+  const { schedules, residences } = useAdminOperations();
 
   const activeCollectors = collectors.filter(c => c.status === 'active').length;
   const availableTrucks = trucks.filter(t => t.status === 'available').length;
-  const activeRoutes = routes.filter(r => r.is_active).length;
+  const hasCurrentResidence = (areaId: string, areaName: string) =>
+    filterRouteResidences(residences, { areaId, areaName }).length > 0;
+  const activeRoutes = routes.filter(r =>
+    r.is_active && areas.some(area => area.id === r.area_id && area.is_active) &&
+    hasCurrentResidence(r.area_id, r.areaName),
+  ).length;
+  const currentAreas = areas.filter(a =>
+    a.is_active && (
+      a.description !== 'Auto-populated from registered resident pickup locations' ||
+      hasCurrentResidence(a.id, a.name)
+    ),
+  ).length;
 
   const formatCount = (count: number, unit: string) =>
     loading && count === 0 ? '—' : `${count} ${unit}`;
@@ -165,10 +177,10 @@ export default function ManageHubScreen() {
       items: [
         {
           title: 'Barangays',
-          description: 'Define and toggle covered service areas',
+          description: 'Manage barangays populated from resident pickup locations',
           icon: 'Routes',
           href: '/admin/barangays',
-          badge: formatCount(areas.filter(a => a.is_active).length, 'areas'),
+          badge: formatCount(currentAreas, 'areas'),
         },
         {
           title: 'Collection Routes',
@@ -184,7 +196,7 @@ export default function ManageHubScreen() {
       items: [
         {
           title: 'Collection Schedules',
-          description: 'Set dates, time windows, and waste categories',
+          description: 'Set collection dates, time windows, and routes',
           icon: 'calendar',
           href: '/admin/schedules',
           badge: formatCount(schedules.filter(sc => sc.status === 'scheduled').length, 'open'),

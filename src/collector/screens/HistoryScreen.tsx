@@ -23,27 +23,9 @@ export default function CollectorHistoryScreen() {
   const previousAssignments = assignments.filter(
     item => item.schedule?.status === 'completed' || item.schedule?.status === 'cancelled',
   );
-  const collectedCount = logs.filter(log => log.status === 'collected').length;
-  const successRate = logs.length > 0 ? Math.round((collectedCount / logs.length) * 100) : 0;
-
   return (
     <>
       <PageHeading title="History" description="Completed trips, collection logs, and past assignments" />
-
-      <View style={c.statRow}>
-        <View style={c.statBox}>
-          <Text style={c.statValue}>{pastTrips.length}</Text>
-          <Text style={c.statLabel}>Trips Done</Text>
-        </View>
-        <View style={c.statBox}>
-          <Text style={c.statValue}>{logs.length}</Text>
-          <Text style={c.statLabel}>Stops Logged</Text>
-        </View>
-        <View style={c.statBox}>
-          <Text style={c.statValue}>{successRate}%</Text>
-          <Text style={c.statLabel}>Collected Rate</Text>
-        </View>
-      </View>
 
       <View style={c.segmented}>
         {sections.map(option => {
@@ -121,7 +103,7 @@ export default function CollectorHistoryScreen() {
                   <StatusBadge status={item.schedule?.status ?? 'completed'} />
                 </View>
                 <Text style={base.itemBody}>
-                  {[item.area?.name, item.schedule?.collection_date, item.schedule?.waste_type]
+                  {[item.area?.name, item.schedule?.collection_date]
                     .filter(Boolean)
                     .join(' · ')}
                 </Text>

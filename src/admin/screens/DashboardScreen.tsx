@@ -3,6 +3,7 @@ import { Redirect, router, useLocalSearchParams } from 'expo-router';
 import { Text, View } from 'react-native';
 
 import { StatusBadge } from '@/shared/components/StatusBadge';
+import { buildTrackingRoutePath, isPinnedResidentLocation } from '@/shared/utils/residenceFilters';
 import { AdminIcon } from '../components/AdminIcon';
 import { Card } from '../components/Card';
 import { CollectionStatusChart } from '../components/CollectionStatusChart';
@@ -22,12 +23,31 @@ const metrics = [
 
 export default function DashboardScreen() {
   const { totals, failed } = useDashboardTotals();
-  const { todayProgress, liveTrucks, schedules } = useAdminOperations();
+  const { todayProgress, liveTrucks, schedules, residences } = useAdminOperations();
   const { section } = useLocalSearchParams<{ section?: string }>();
   const legacyTab = adminTabs.find(tab => tab.label === section);
   if (legacyTab && legacyTab.label !== 'Dashboard') return <Redirect href={legacyTab.href} />;
 
   const upcoming = schedules.filter(item => item.status === 'scheduled').slice(0, 4);
+  const pinnedResidences = residences.filter(isPinnedResidentLocation);
+  const routePath = buildTrackingRoutePath(liveTrucks, pinnedResidences);
+  const trackingMarkers = [
+    ...liveTrucks.map(t => ({
+      id: t.truck_id,
+      latitude: t.latitude,
+      longitude: t.longitude,
+      title: `${t.truckNumber} (${t.plateNumber})`,
+      subtitle: `Updated ${new Date(t.updated_at).toLocaleTimeString()}`,
+      kind: 'truck' as const,
+    })),
+    ...pinnedResidences.map(r => ({
+      id: r.id,
+      latitude: r.latitude,
+      longitude: r.longitude,
+      title: `${r.residentName} — ${r.address}`,
+      kind: 'home' as const,
+    })),
+  ];
 
   return (
     <>
@@ -67,18 +87,14 @@ export default function DashboardScreen() {
         onPress={() => router.replace('/admin/routes')}
       >
         <TrackingPreview
-          markers={liveTrucks.map(t => ({
-            id: t.truck_id,
-            latitude: t.latitude,
-            longitude: t.longitude,
-            title: `${t.truckNumber} (${t.plateNumber})`,
-            subtitle: `Updated ${new Date(t.updated_at).toLocaleTimeString()}`,
-            kind: 'truck' as const,
-          }))}
+          path={routePath}
+          markers={trackingMarkers}
           message={
             liveTrucks.length > 0
               ? `${liveTrucks.length} active truck${liveTrucks.length === 1 ? '' : 's'} reporting live GPS.`
-              : 'No tracking data available.'
+              : pinnedResidences.length > 0
+                ? `No active trucks reporting live GPS · ${pinnedResidences.length} pinned ${pinnedResidences.length === 1 ? 'residence' : 'residences'} shown.`
+                : 'No tracking data available.'
           }
         />
       </Card>
@@ -91,7 +107,7 @@ export default function DashboardScreen() {
               <Text style={s.label}>
                 {item.routeName} · {item.collection_date} ({item.start_time.slice(0, 5)})
               </Text>
-              <StatusBadge status={item.waste_type} />
+              <StatusBadge status={item.status} />
             </View>
           ))
         )}

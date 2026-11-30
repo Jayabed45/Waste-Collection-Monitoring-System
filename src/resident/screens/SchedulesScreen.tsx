@@ -26,23 +26,20 @@ function upcomingDays(count = 7) {
 export default function ResidentSchedulesScreen() {
   const { area, schedules, loading, failed } = useResidentData();
   const [selectedDay, setSelectedDay] = useState<string>('all');
-  const [selectedWaste, setSelectedWaste] = useState<string>('All');
 
   const days = upcomingDays(7);
   const scheduledDates = new Set(schedules.map(item => item.collection_date));
-  const wasteTypes = ['All', ...Array.from(new Set(schedules.map(item => item.waste_type)))];
 
   const filtered = schedules.filter(item => {
     const matchesDay = selectedDay === 'all' || item.collection_date === selectedDay;
-    const matchesWaste = selectedWaste === 'All' || item.waste_type === selectedWaste;
-    return matchesDay && matchesWaste;
+    return matchesDay;
   });
 
   return (
     <>
       <PageHeading
         title="Schedules"
-        description={area ? `${area.name} · Upcoming pickups and waste categories` : 'Collection calendar & waste categories'}
+        description={area ? `${area.name} · Upcoming collection schedule` : 'Collection calendar'}
       />
 
       {failed && <Text style={s.muted}>Schedule data could not be loaded.</Text>}
@@ -75,34 +72,16 @@ export default function ResidentSchedulesScreen() {
         </View>
       </Card>
 
-      <Card title="Waste Categories">
-        <View style={s.chipRow}>
-          {wasteTypes.map(type => {
-            const selected = selectedWaste === type;
-            return (
-              <Pressable
-                key={type}
-                accessibilityRole="button"
-                onPress={() => setSelectedWaste(type)}
-                style={[s.chip, selected && s.chipSelected]}
-              >
-                <Text style={[s.chipText, selected && s.chipTextSelected]}>{type}</Text>
-              </Pressable>
-            );
-          })}
-        </View>
-      </Card>
-
       <Card title="Upcoming Collections">
         {loading && schedules.length === 0 ? (
           <Text style={s.muted}>Loading collection schedules…</Text>
         ) : filtered.length === 0 ? (
-          <Text style={s.muted}>No schedules match the selected day or category.</Text>
+          <Text style={s.muted}>No schedules match the selected day.</Text>
         ) : (
           filtered.map((item, index) => (
             <View key={item.id} style={[s.listItem, index === filtered.length - 1 && s.lineLast]}>
               <View style={s.spread}>
-                <Text style={s.itemTitle}>{item.waste_type} · {item.routeName}</Text>
+                <Text style={s.itemTitle}>{item.routeName}</Text>
                 <StatusBadge status={item.status} />
               </View>
               <Text style={s.itemBody}>

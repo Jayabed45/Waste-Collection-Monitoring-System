@@ -1,3 +1,4 @@
+import { useWideLayout } from '@/shared/styles/useWideLayout';
 import { router } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
@@ -21,13 +22,14 @@ function backToLogin() {
 }
 
 export default function RegisterScreen() {
+  const wide = useWideLayout();
   const form = useRegistration();
   return (
     <SafeAreaView style={styles.screen}>
       <StatusBar style="dark" />
       <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
         <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-          <View style={styles.form}>
+          <View style={[styles.form, wide && styles.wideForm]}>
             <Pressable accessibilityRole="button" onPress={backToLogin} style={s.back}>
               <Text style={styles.link}>‹  Back to login</Text>
             </Pressable>

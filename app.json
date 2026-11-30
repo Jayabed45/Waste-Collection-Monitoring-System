@@ -28,13 +28,23 @@
     "plugins": [
       "expo-router",
       "expo-notifications",
-      ["expo-location", {"locationWhenInUsePermission": "Use your current location to place your pickup point or share truck coordinates during collection.", "isIosBackgroundLocationEnabled": true, "isAndroidBackgroundLocationEnabled": true, "isAndroidForegroundServiceEnabled": true, "locationAlwaysAndWhenInUsePermission": "Share truck location during an active collection trip, including while the screen is locked."}],
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Use your current location to place your pickup point or share truck coordinates during collection.",
+          "isIosBackgroundLocationEnabled": true,
+          "isAndroidBackgroundLocationEnabled": true,
+          "isAndroidForegroundServiceEnabled": true,
+          "locationAlwaysAndWhenInUsePermission": "Share truck location during an active collection trip, including while the screen is locked."
+        }
+      ],
       [
         "expo-splash-screen",
         {
           "backgroundColor": "#ffffff"
         }
-      ]
+      ],
+      "expo-observe"
     ],
     "experiments": {
       "typedRoutes": true,

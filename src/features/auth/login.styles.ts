@@ -10,6 +10,7 @@ export const styles = StyleSheet.create({
   corner: { position: 'absolute', top: 0, left: 0, width: '43%', maxWidth: 235, height: 110 },
   waves: { position: 'absolute', bottom: 0, width: '100%', height: 76 },
   content: { flexGrow: 1, justifyContent: 'center', paddingHorizontal: '8%', paddingVertical: 60 },
+  wideForm: { maxWidth: 460 },
   form: { alignSelf: 'center', width: '100%', maxWidth: 376 },
   brand: { alignItems: 'center', marginBottom: 32 },
   truck: { width: 116, height: 65 },
