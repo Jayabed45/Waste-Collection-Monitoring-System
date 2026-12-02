@@ -43,8 +43,7 @@
         {
           "backgroundColor": "#ffffff"
         }
-      ],
-      "expo-observe"
+      ]
     ],
     "experiments": {
       "typedRoutes": true,
