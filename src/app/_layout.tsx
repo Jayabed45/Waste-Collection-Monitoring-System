@@ -1,12 +1,13 @@
 import { Stack } from 'expo-router';
 import { AuthSessionProvider, useAuthSession } from '@/features/auth/AuthSession';
+import { RolePushRegistration } from '@/features/notifications/RolePushRegistration';
 import { useCallback, useState } from 'react';
 import { useReducedMotion } from 'react-native-reanimated';
 
 import { StartupScreen } from '@/features/startup/StartupScreen';
 
 function RootLayout() {
-  return <AuthSessionProvider><AppNavigator /></AuthSessionProvider>;
+  return <AuthSessionProvider><RolePushRegistration /><AppNavigator /></AuthSessionProvider>;
 }
 
 function AppNavigator() {

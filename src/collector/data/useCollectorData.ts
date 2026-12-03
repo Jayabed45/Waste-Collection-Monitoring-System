@@ -31,6 +31,7 @@ export function useCollectorData() {
   const [data, setData] = useState<CollectorSnapshot>(emptyData);
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
+  const [loadError, setLoadError] = useState('');
 
   const load = useCallback(async (silent = false) => {
     if (!supabase || !profile) {
@@ -41,8 +42,10 @@ export function useCollectorData() {
     try {
       setData(await fetchCollectorSnapshot(supabase, profile.id));
       setFailed(false);
-    } catch {
+      setLoadError('');
+    } catch (error) {
       setFailed(true);
+      setLoadError(error instanceof Error ? error.message : 'Collector data unavailable.');
     } finally {
       if (!silent) setLoading(false);
     }
@@ -132,5 +135,5 @@ export function useCollectorData() {
     return row;
   }
 
-  return { ...data, loading, failed, reload: load, startTrip, setTripStatus, sendGpsPing, logStop };
+  return { ...data, loading, failed, loadError, reload: load, startTrip, setTripStatus, sendGpsPing, logStop };
 }

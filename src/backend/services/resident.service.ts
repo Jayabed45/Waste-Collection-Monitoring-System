@@ -79,18 +79,36 @@ export async function fetchResidentSnapshot(client: Client, residentId: string):
 
   if (
     residenceRes.error || areasRes.error || routesRes.error || schedulesRes.error ||
-    assignmentsRes.error || tripsRes.error || locationsRes.error
-  ) throw new Error('Resident data unavailable');
+    assignmentsRes.error || collectorNamesRes.error || tripsRes.error || locationsRes.error ||
+    logsRes.error || announcementsRes.error
+  ) {
+    const failedQuery = [
+      ['registered location', residenceRes.error?.message], ['service areas', areasRes.error?.message],
+      ['routes', routesRes.error?.message], ['schedules', schedulesRes.error?.message],
+      ['assignments', assignmentsRes.error?.message], ['assigned collector names', collectorNamesRes.error?.message],
+      ['active collections', tripsRes.error?.message], ['truck locations', locationsRes.error?.message],
+      ['collection history', logsRes.error?.message], ['announcements', announcementsRes.error?.message],
+    ].find(([, message]) => message);
+    throw new Error(failedQuery ? `Could not load ${failedQuery[0]}: ${failedQuery[1]}` : 'Resident data unavailable.');
+  }
 
   const residence = residenceRes.data ?? null;
   const areas = areasRes.data ?? [];
   const area = residence ? (areas.find(item => item.id === residence.area_id) ?? null) : null;
-  const routes = (routesRes.data ?? []).filter(route => !residence || route.area_id === residence.area_id);
+  const residentBarangays = new Set(
+    [residence?.barangay, area?.name]
+      .map(name => name?.trim().toLowerCase())
+      .filter((name): name is string => Boolean(name)),
+  );
+  const routes = residence ? (routesRes.data ?? []).filter(route =>
+    route.area_id === residence.area_id ||
+    (route.barangays ?? []).some(name => residentBarangays.has(name.trim().toLowerCase())),
+  ) : [];
   const routeMap = new Map(routes.map(route => [route.id, route.route_name]));
   const schedulesForArea = (schedulesRes.data ?? []).filter(schedule => routeMap.has(schedule.route_id));
   const assignedScheduleIds = new Set((assignmentsRes.data ?? []).map(assignment => assignment.schedule_id));
   const collectorNamesByScheduleId = new Map(
-    (collectorNamesRes.error ? [] : collectorNamesRes.data ?? [])
+    (collectorNamesRes.data ?? [])
       .map(item => [item.schedule_id, item.collector_names.join(', ')]),
   );
   const schedules: ResidentScheduleItem[] = schedulesForArea.map(schedule => ({

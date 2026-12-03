@@ -29,19 +29,23 @@ export function useAdminOperations() {
   const [data, setData] = useState<AdminOperations>(emptyOps);
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
+  const [loadError, setLoadError] = useState('');
 
   const load = useCallback(async (silent = false) => {
     if (!supabase) {
       setLoading(false);
       setFailed(true);
+      setLoadError('Supabase connection settings are missing.');
       return;
     }
     if (!silent) setLoading(true);
     try {
       setData(await fetchAdminOperations(supabase));
       setFailed(false);
-    } catch {
+      setLoadError('');
+    } catch (error) {
       setFailed(true);
+      setLoadError(error instanceof Error ? error.message : 'Admin operational data unavailable.');
     } finally {
       if (!silent) setLoading(false);
     }
@@ -92,8 +96,9 @@ export function useAdminOperations() {
 
   async function setUserAccess(userId: string, role: Role, status: Database['public']['Enums']['account_status']) {
     if (!supabase) throw new Error('Supabase connection missing.');
-    await approveUserAccount(supabase, { userId, role, status });
+    const result = await approveUserAccount(supabase, { userId, role, status });
     await load();
+    return result;
   }
 
   async function changeReportStatus(reportId: string, status: Database['public']['Enums']['report_status']) {
@@ -102,5 +107,5 @@ export function useAdminOperations() {
     await load();
   }
 
-  return { ...data, loading, failed, reload: load, setUserAccess, changeReportStatus };
+  return { ...data, loading, failed, loadError, reload: load, setUserAccess, changeReportStatus };
 }

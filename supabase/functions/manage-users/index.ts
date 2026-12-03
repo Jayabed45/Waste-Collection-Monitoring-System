@@ -1,5 +1,6 @@
 import { createClient } from 'npm:@supabase/supabase-js@2.119.2';
 import { corsHeaders } from 'npm:@supabase/supabase-js@2.119.2/cors';
+import { sendSmtpEmail } from '../_shared/smtp-email.ts';
 
 const reply = (message: string, status: number) => Response.json({ message }, { status, headers: corsHeaders });
 
@@ -30,6 +31,56 @@ Deno.serve(async (request: Request) => {
   const input: unknown = await request.json().catch(() => null);
   if (!input || typeof input !== 'object') return reply('Invalid request.', 400);
   const payload = input as Record<string, unknown>;
+  const server = createClient(url, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!, { auth });
+
+  if (payload.action === 'approve-account') {
+    const userId = typeof payload.userId === 'string' ? payload.userId : '';
+    const role = payload.role;
+    if (!userId || !['resident', 'collector', 'admin'].includes(String(role))) {
+      return reply('Choose a valid account and role.', 400);
+    }
+    const accountProfile = await caller.from('profiles').select('full_name').eq('id', userId).maybeSingle();
+    if (accountProfile.error || !accountProfile.data) return reply('Could not find the account to approve.', 404);
+    const approval = await caller.rpc('set_account_access', {
+      target_id: userId,
+      requested_role: role as 'resident' | 'collector' | 'admin',
+      requested_status: 'active',
+    });
+    if (approval.error) {
+      console.error('Account approval failed:', approval.error);
+      return reply(`Could not approve account (${approval.error.code ?? 'database error'}): ${approval.error.message}`, 403);
+    }
+    const identity = await server.auth.admin.getUserById(userId);
+    if (identity.error || !identity.data.user?.email) {
+      console.error('Approved account has no readable email:', identity.error);
+      return Response.json({ userId, emailSent: false, emailError: 'Account was approved, but its email address could not be read.' }, { status: 200, headers: corsHeaders });
+    }
+    const fullName = String(accountProfile.data.full_name ?? '').trim() || 'there';
+    try {
+      await sendSmtpEmail({
+        to: identity.data.user.email,
+        subject: 'Your Waste Collection account is approved',
+        body: [
+          `Hello ${fullName},`,
+          '',
+          `Your ${String(role)} account has been approved by the administrator and is now active.`,
+          'You can sign in to the Waste Collection app using the email address and password you registered with.',
+          '',
+          'Thank you,',
+          'Waste Collection Administration',
+        ].join('\n'),
+      });
+      return Response.json({ userId, emailSent: true }, { status: 200, headers: corsHeaders });
+    } catch (error) {
+      console.error('Approval email delivery failed:', error);
+      return Response.json({
+        userId,
+        emailSent: false,
+        emailError: error instanceof Error ? error.message : 'Email delivery failed. Check Gmail SMTP secrets and function logs.',
+      }, { status: 200, headers: corsHeaders });
+    }
+  }
+
   if (payload.action !== 'create-collector') return reply('Unsupported account action.', 400);
   if (typeof payload.fullName !== 'string' || !payload.fullName.trim() || payload.fullName.trim().length > 120) {
     return reply('Enter the collector name (up to 120 characters).', 400);
@@ -47,7 +98,6 @@ Deno.serve(async (request: Request) => {
     ? customPassword
     : generateTemporaryPassword();
 
-  const server = createClient(url, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!, { auth });
   const created = await server.auth.admin.createUser({
     email,
     password: temporaryPassword,
@@ -93,7 +143,32 @@ Deno.serve(async (request: Request) => {
       : `Collector notification setup failed (${notice.error.code ?? 'database error'}): ${notice.error.message}. The partial account was removed; you can retry.`, 500);
   }
 
-  return Response.json({ userId, email, temporaryPassword }, { status: 201, headers: corsHeaders });
+  let emailSent = false;
+  let emailError: string | undefined;
+  try {
+    await sendSmtpEmail({
+      to: email,
+      subject: 'Your Waste Collection collector account',
+      body: [
+        `Hello ${fullName},`,
+        '',
+        'The administrator created your collector account. It is active and ready to use.',
+        `Email: ${email}`,
+        `Temporary password: ${temporaryPassword}`,
+        '',
+        'Sign in to the Waste Collection app and keep this password private.',
+        'If you did not expect this account, contact the system administrator.',
+        '',
+        'Waste Collection Administration',
+      ].join('\n'),
+    });
+    emailSent = true;
+  } catch (error) {
+    console.error('Collector account email delivery failed:', error);
+    emailError = error instanceof Error ? error.message : 'Email delivery failed. Check Gmail SMTP secrets and function logs.';
+  }
+
+  return Response.json({ userId, email, temporaryPassword, emailSent, emailError }, { status: 201, headers: corsHeaders });
   } catch (error) {
     console.error('manage-users request failed:', error);
     return reply('Could not finish collector account creation. Check the manage-users Edge Function logs.', 500);

@@ -78,14 +78,51 @@ export async function provisionAccount(client: Client, userId: string, role: Rol
   const { error } = await client.rpc('set_account_access', {
     target_id: userId, requested_role: role, requested_status: status,
   });
-  if (error) throw error;
+  if (error) {
+    if (error.code === 'PGRST202' || error.message.toLowerCase().includes('set_account_access')) {
+      throw new Error('Account approval is not set up in Supabase yet. Apply supabase/migrations/20261203001000_account_access_rpc.sql.');
+    }
+    throw new Error(`Could not update account access (${error.code || 'unknown'}): ${error.message}`);
+  }
 }
+
+export type AccountApprovalResult = {
+  emailSent: boolean;
+  emailError?: string;
+};
 
 export type CreatedCollectorCredentials = {
   userId: string;
   email: string;
   temporaryPassword: string;
+  emailSent: boolean;
+  emailError?: string;
 };
+
+async function getFunctionError(error: unknown): Promise<Error> {
+  if (error instanceof FunctionsFetchError) {
+    return new Error('Could not reach the manage-users Edge Function. Check the connection and confirm it is deployed to this Supabase project.');
+  }
+  if (error instanceof FunctionsHttpError) {
+    const body = await error.context.json().catch(() => null) as { message?: string } | null;
+    return new Error(body?.message || error.message);
+  }
+  return new Error(error instanceof Error ? error.message : 'Could not call the manage-users Edge Function.');
+}
+
+export async function approveAccountAndNotify(
+  client: Client,
+  input: { userId: string; role: Role },
+): Promise<AccountApprovalResult> {
+  const { data, error } = await client.functions.invoke<AccountApprovalResult & { userId: string }>('manage-users', {
+    body: { action: 'approve-account', userId: input.userId, role: input.role },
+  });
+  if (error) throw await getFunctionError(error);
+  if (!data || data.userId !== input.userId || typeof data.emailSent !== 'boolean') {
+    throw new Error('The approval function returned an incomplete response.');
+  }
+  return data;
+}
 
 export async function createCollectorAccount(
   client: Client,
@@ -99,14 +136,7 @@ export async function createCollectorAccount(
       ...(input.password?.trim() ? { password: input.password.trim() } : {}),
     },
   });
-  if (error instanceof FunctionsFetchError) {
-    throw new Error('Could not reach the manage-users Edge Function. Check the connection, CORS response, and that this function is deployed to the Supabase project configured in the app.');
-  }
-  if (error instanceof FunctionsHttpError) {
-    const body = await error.context.json().catch(() => null) as { message?: string } | null;
-    throw new Error(body?.message || error.message);
-  }
-  if (error) throw new Error(error.message || 'Could not create collector account.');
+  if (error) throw await getFunctionError(error);
   if (!data?.userId || !data.temporaryPassword) {
     throw new Error((data as { message?: string } | null)?.message || 'Collector function returned an incomplete response.');
   }

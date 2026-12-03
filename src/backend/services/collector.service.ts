@@ -50,7 +50,20 @@ export async function fetchCollectorSnapshot(client: Client, collectorId: string
     client.from('announcements').select('*').eq('is_published', true).order('published_at', { ascending: false }).limit(5),
   ]);
 
-  if (assignmentsRes.error || tripsRes.error || logsRes.error) throw new Error('Collector data unavailable');
+  const queryErrors = [
+    ['assignments', assignmentsRes.error],
+    ['schedules', schedulesRes.error],
+    ['routes', routesRes.error],
+    ['areas', areasRes.error],
+    ['trucks', trucksRes.error],
+    ['collection trips', tripsRes.error],
+    ['collection logs', logsRes.error],
+    ['truck locations', locationsRes.error],
+    ['registered residences', residencesRes.error],
+    ['announcements', announcementsRes.error],
+  ] as const;
+  const failedQuery = queryErrors.find(([, error]) => error);
+  if (failedQuery) throw new Error(`Could not load ${failedQuery[0]}: ${failedQuery[1]?.message}`);
 
   const scheduleMap = new Map((schedulesRes.data ?? []).map(row => [row.id, row]));
   const routeMap = new Map((routesRes.data ?? []).map(row => [row.id, row]));
@@ -120,6 +133,11 @@ export async function startCollectionTrip(
     body: { tripId: data.id },
   });
   if (pushError) console.warn('Trip started, but resident push delivery could not be started:', pushError.message);
+  void client.functions.invoke('deliver-user-notifications', { body: { tripId: data.id } })
+    .then(({ error: adminPushError }) => {
+      if (adminPushError) console.warn('Trip started, but admin push delivery could not be started:', adminPushError.message);
+    })
+    .catch(error => console.warn('Trip started, but admin push delivery could not be started:', error));
 
   return data;
 }
@@ -139,6 +157,13 @@ export async function updateCollectionTripStatus(
     .select('*')
     .single();
   if (error || !data) throw new Error('Could not update collection trip.');
+  if (status === 'completed') {
+    void client.functions.invoke('deliver-user-notifications', { body: { tripId } })
+      .then(({ error: pushError }) => {
+        if (pushError) console.warn('Trip completed, but admin push delivery could not be started:', pushError.message);
+      })
+      .catch(error => console.warn('Trip completed, but admin push delivery could not be started:', error));
+  }
   return data;
 }
 
@@ -230,5 +255,12 @@ export async function recordStopLog(
     .select('*')
     .single();
   if (error || !data) throw new Error('Could not record collection stop.');
+  if (input.status === 'missed' || input.status === 'skipped') {
+    void client.functions.invoke('deliver-user-notifications', { body: { tripId: input.tripId } })
+      .then(({ error: pushError }) => {
+        if (pushError) console.warn('Stop outcome saved, but admin push delivery could not be started:', pushError.message);
+      })
+      .catch(error => console.warn('Stop outcome saved, but admin push delivery could not be started:', error));
+  }
   return data;
 }

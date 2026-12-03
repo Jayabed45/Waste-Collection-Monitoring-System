@@ -61,9 +61,13 @@ Install a fresh Android or iOS development build. Start a trip, choose **Enable 
 
 For an existing database, apply `migrations/20261130000600_proximity_notifications.sql` after the GPS migrations. It allows residents to register Expo push tokens, queues one approaching-truck notice per resident and active trip within 2 km, and enables notification Realtime updates. Fresh databases get the same trigger and token policies from `schema.sql`.
 
-## Admin-created collector accounts
+## Account emails and collector accounts
 
-Deploy the updated `manage-users` Edge Function with `supabase functions deploy manage-users`. From **Manage Collectors > Add**, an active admin enters the collector's name and email, and may set a password; leaving it blank makes the server generate a random temporary password. The function validates the admin session, creates an email-confirmed Auth account, sets its profile to `collector` and `active`, and writes an `account` notification greeting the collector by name with their email and temporary password. The notification appears in the collector's in-app Notifications list after sign-in. The admin also sees the sign-in details once after creation and can share them so the collector can sign in. This flow does not send an email or a push notification.
+The `manage-users` Edge Function sends account emails through Gmail SMTP over TLS. Enable 2-Step Verification on the sender's Google account, create a Google App Password, then add `GMAIL_USER` (the sender's Gmail address), `GMAIL_APP_PASSWORD` (the App Password), and optionally `MAIL_FROM_NAME` to Supabase **Edge Function Secrets**. Keep these secrets out of the app's `.env`, source code, and EAS variables. Deploy from the repository root with `npx supabase functions deploy manage-users --project-ref <your-project-ref>`. Gmail may enforce sending limits on the account.
+
+From **Manage Collectors > Add**, an active admin enters the collector's name and email, and may set a login password; leaving it blank makes the server generate a random temporary password. The function validates the admin session, creates an email-confirmed Auth account, sets its profile to `collector` and `active`, and writes an in-app `account` notification containing the email and temporary password. It also emails the collector those sign-in details. The admin sees the credentials once after creation. If email delivery fails, the account and in-app notification remain; the admin sees a delivery error and can share the credentials manually.
+
+When an admin approves a pending account in **Residents > Pending Approvals**, the function activates the selected role and emails the account holder that it is approved and ready to sign in. The email does not contain a password. An email delivery failure does not undo approval and is shown to the admin.
 
 For an existing database, apply `migrations/20261203000100_grant_service_role_collector_provisioning.sql` before using this function. Fresh databases receive the grants from `schema.sql`.
 
@@ -76,3 +80,9 @@ Deploy the Edge Function from the repository root with `supabase functions deplo
 ## Service area boundaries
 
 Run `service_area_details.sql` in the project's Supabase SQL Editor before deploying the updated admin form. Existing areas retain their boundaries. In **Barangays & Service Areas**, open an area, enter its city or municipality, and review the saved outline. For an old placeholder boundary, find the barangay on the map and choose **Redraw boundary** before saving.
+
+## Multi-area schedules and notifications
+
+For existing databases, apply `migrations/20261203000700_role_based_push_notifications.sql`, `migrations/20261203000800_collectors_read_assigned_route_stops.sql`, `migrations/20261203000900_admin_route_creator.sql`, and `migrations/20261203001000_account_access_rpc.sql` in order. These align multi-area route access and notices, add route creator attribution, and install the administrator-only account approval function used by **Residents > Pending Approvals**. Deploy `supabase/functions/deliver-user-notifications` with `supabase functions deploy deliver-user-notifications` for collector and admin push delivery. New databases receive the matching schema and the approval function from `phase2_auth.sql`.
+
+Apply `migrations/20261203001100_admin_created_barangays.sql` to existing databases to let administrators create service areas directly. The migration adds optional representative pin coordinates and `created_by` attribution; it does not alter resident-created areas. In **Manage > Barangays**, choose **+ Add Barangay**, select the region, city, and barangay, then double-tap the map to place its pin. The saved area appears as **Added by Admin** and residents can select it when registering pickup locations. The pin is a representative point; it does not define an official coverage boundary.

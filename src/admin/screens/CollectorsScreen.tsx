@@ -114,7 +114,9 @@ export default function CollectorsScreen() {
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [createdCredentials, setCreatedCredentials] = useState<{ email: string; password: string } | null>(null);
+  const [createdCredentials, setCreatedCredentials] = useState<{
+    email: string; password: string; emailSent: boolean; emailError?: string;
+  } | null>(null);
   const [inviting, setInviting] = useState(false);
 
   const filtered = filter === 'all' ? collectors : collectors.filter(c => c.status === filter);
@@ -144,7 +146,12 @@ export default function CollectorsScreen() {
         email: trimmed,
         password: password.trim() || undefined,
       });
-      setCreatedCredentials({ email: credentials.email, password: credentials.temporaryPassword });
+      setCreatedCredentials({
+        email: credentials.email,
+        password: credentials.temporaryPassword,
+        emailSent: credentials.emailSent,
+        emailError: credentials.emailError,
+      });
       setFullName('');
       setEmail('');
       setPassword('');
@@ -279,7 +286,14 @@ export default function CollectorsScreen() {
       >
         {createdCredentials ? (
           <>
-            <Text style={s.successText}>Collector account created and activated.</Text>
+            <Text style={s.successText}>
+              {createdCredentials.emailSent
+                ? 'Collector account created and activation email sent.'
+                : 'Collector account created and activated.'}
+            </Text>
+            {!createdCredentials.emailSent && <Text style={s.errorText}>
+              Email was not sent: {createdCredentials.emailError || 'Check Gmail SMTP secrets and Edge Function logs.'}
+            </Text>}
             <Text style={s.muted}>Share these sign-in details with the collector. This password is shown only now.</Text>
             <View style={ls.credentialBox}>
               <Text style={s.fieldLabel}>Email</Text>
@@ -287,7 +301,7 @@ export default function CollectorsScreen() {
               <Text style={s.fieldLabel}>Temporary password</Text>
               <Text selectable style={ls.credentialValue}>{createdCredentials.password}</Text>
             </View>
-            <Text style={s.muted}>An in-app notification is waiting in the collector’s Notifications screen.</Text>
+            <Text style={s.muted}>An in-app notification is waiting in the collector’s Notifications screen. Share the sign-in details if email delivery failed.</Text>
             <Pressable
               accessibilityRole="button"
               onPress={() => {

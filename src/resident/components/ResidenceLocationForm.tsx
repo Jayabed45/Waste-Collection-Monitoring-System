@@ -4,7 +4,7 @@ import { findPlace, placeQuery } from '@/shared/data/findPlace';
 import { Pressable, Text, TextInput, View } from 'react-native';
 import { styles as admin } from '@/admin/styles/admin.styles';
 import { BoundaryMap } from '@/admin/components/BoundaryMap';
-import type { MapFocus, Outline, Position } from '@/admin/components/areaGeometry';
+import { boundsForPoints, type MapFocus, type Outline, type Position } from '@/admin/components/areaGeometry';
 import type { ResidentSnapshot } from '@/backend/services/resident.service';
 import { supabase } from '@/backend/supabase';
 import { styles as s } from '@/shared/styles/portal.styles';
@@ -101,12 +101,16 @@ export function ResidenceLocationForm({ areas, residence, save, onSaved }: {
     return () => { current = false; };
   }, [areaId]);
 
+  const boundaryFocus = boundary?.id === areaId
+    ? boundsForPoints(boundary.outline.flat(2), 0.001)
+    : null;
+
   async function zoomTo(region: string, city: string, name: string) {
     const id = ++request.current;
     setLocating(false);
     setFocus(null);
-    // The saved outline fits the exact covered barangay.
-    if (areas.some(a => regionName(a) === region && cityName(a) === city && a.name === name)) return;
+    // The saved outline effect fits covered barangays; geocoding also provides
+    // a camera target for older areas without a saved outline.
     await new Promise(resolve => setTimeout(resolve, 1100));
     if (id !== request.current) return;
     try {
@@ -272,10 +276,10 @@ export function ResidenceLocationForm({ areas, residence, save, onSaved }: {
     <>
       <Text style={s.fieldLabel}>Registered pickup point</Text>
       <Text style={s.muted}>{barangay
-        ? 'Double-tap your home or pickup spot on the map. Double-tap again to move the pin.'
-        : 'Select your barangay first, then double-tap the map to place your pickup pin.'}</Text>
+        ? 'Double-tap or press and hold your home or pickup spot on the map. Repeat to move the pin.'
+        : 'Select your barangay first, then double-tap or press and hold the map to place your pickup pin.'}</Text>
       {boundary?.id === areaId && boundary.error && <Text style={s.errorText}>Could not load the service area boundary.</Text>}
-      <BoundaryMap outline={outline} draft={null} focus={focus} pickupPoint={point} onPoint={tapPoint} />
+      <BoundaryMap outline={outline} draft={null} focus={focus ?? boundaryFocus} pickupPoint={point} onPoint={tapPoint} />
       {point && <Text style={s.muted}>{point[1].toFixed(6)}, {point[0].toFixed(6)}</Text>}
     </>
     {!!error && <Text accessibilityRole="alert" style={s.errorText}>{error}</Text>}

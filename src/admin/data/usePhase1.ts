@@ -125,6 +125,9 @@ export function usePhase1(scope: LoadTarget = 'all') {
       .on('postgres_changes', { event: '*', schema: 'public', table: 'routes' }, () => {
         void load('routes');
       })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'schedules' }, () => {
+        void load('routes');
+      })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'assignments' }, () => {
         void load('assignments');
       })
@@ -194,8 +197,8 @@ export function usePhase1(scope: LoadTarget = 'all') {
 
   // ── Area actions ─────────────────────────────────────────────────────────
   async function addArea(input: AreaInput) {
-    if (!supabase) throw new Error('No connection.');
-    await createArea(supabase, input);
+    if (!supabase || !profile) throw new Error('Sign in as administrator.');
+    await createArea(supabase, { ...input, created_by: profile.id });
     await load('areas');
   }
 
@@ -220,7 +223,7 @@ export function usePhase1(scope: LoadTarget = 'all') {
   // ── Route actions ────────────────────────────────────────────────────────
   async function addRoute(input: RouteInput) {
     if (!supabase) throw new Error('No connection.');
-    await createRoute(supabase, input);
+    await createRoute(supabase, { ...input, created_by: profile?.id ?? null });
     await load('routes');
   }
 

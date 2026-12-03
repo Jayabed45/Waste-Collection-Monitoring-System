@@ -1,4 +1,4 @@
-import { Link, router, useLocalSearchParams } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
 import { Modal, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
@@ -51,7 +51,7 @@ export default function SchedulesScreen() {
     assignAfter?: string;
     multiArea?: string;
   }>();
-  const { areas, routes, addSchedule, editSchedule, removeSchedule } = usePhase1();
+  const { areas, routes, assignments, addSchedule, editSchedule, removeSchedule } = usePhase1();
   const { schedules, loading, failed, reload } = useAdminOperations();
   const [feedback, setFeedback] = useState('');
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -270,13 +270,12 @@ export default function SchedulesScreen() {
                   <StatusBadge status={item.status} />
                 </View>
                 <View style={s.spread}>
-                  {item.status === 'scheduled' && <Link style={s.link} href={{ pathname: '/admin/assignments', params: { scheduleId: item.id } }}>Assign driver &amp; truck</Link>}
                   <Pressable accessibilityRole="button" hitSlop={8} disabled={busy} onPress={() => startEdit(item)}>
                     <Text style={s.link}>Edit ›</Text>
                   </Pressable>
-                  <Pressable accessibilityRole="button" hitSlop={8} disabled={busy} onPress={() => handleDelete(item.id)}>
+                  {item.status !== 'scheduled' && <Pressable accessibilityRole="button" hitSlop={8} disabled={busy} onPress={() => handleDelete(item.id)}>
                     <Text style={[s.link, { color: '#853825' }]}>Delete</Text>
-                  </Pressable>
+                  </Pressable>}
                 </View>
               </View>
             );
@@ -442,6 +441,30 @@ export default function SchedulesScreen() {
             </View>
           </>
         )}
+
+        {editingId && form.status === 'scheduled' && (() => {
+          const assignment = assignments.find(item => item.schedule_id === editingId);
+          return (
+            <View style={{ gap: 6 }}>
+              <Text style={s.fieldLabel}>Collector &amp; Truck</Text>
+              <Text style={s.muted}>
+                {assignment
+                  ? `${assignment.collectorName} · Truck ${assignment.truckNumber}`
+                  : 'No collector or truck assigned yet.'}
+              </Text>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => {
+                  const scheduleToAssign = editingId;
+                  closeModal();
+                  router.push({ pathname: '/admin/assignments', params: { scheduleId: scheduleToAssign } });
+                }}
+              >
+                <Text style={s.link}>{assignment ? 'Edit collector & truck ›' : 'Assign collector & truck ›'}</Text>
+              </Pressable>
+            </View>
+          );
+        })()}
 
         {!!formError && <Text style={s.errorText}>{formError}</Text>}
         <Pressable

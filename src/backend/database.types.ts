@@ -43,6 +43,9 @@ export type Database = {
           locality: string | null;
           description: string | null;
           boundary: unknown;
+          center_latitude: number | null;
+          center_longitude: number | null;
+          created_by: string | null;
           is_active: boolean;
           created_at: string;
         };
@@ -54,6 +57,9 @@ export type Database = {
           locality?: string | null;
           description?: string | null;
           boundary: unknown;
+          center_latitude?: number | null;
+          center_longitude?: number | null;
+          created_by?: string | null;
           is_active?: boolean;
           created_at?: string;
         };
@@ -65,10 +71,14 @@ export type Database = {
           locality?: string | null;
           description?: string | null;
           boundary?: unknown;
+          center_latitude?: number | null;
+          center_longitude?: number | null;
+          created_by?: string | null;
           is_active?: boolean;
           created_at?: string;
         };
         Relationships: [
+          { foreignKeyName: "areas_created_by_fkey"; columns: ["created_by"]; referencedRelation: "profiles"; referencedColumns: ["id"] },
         ];
       };
       assignments: {
@@ -174,6 +184,7 @@ export type Database = {
           user_id: string;
           schedule_id: string | null;
           trip_id: string | null;
+          assignment_id: string | null;
           title: string;
           message: string;
           type: string;
@@ -187,6 +198,7 @@ export type Database = {
           user_id: string;
           schedule_id?: string | null;
           trip_id?: string | null;
+          assignment_id?: string | null;
           title: string;
           message: string;
           type: string;
@@ -200,6 +212,7 @@ export type Database = {
           user_id?: string;
           schedule_id?: string | null;
           trip_id?: string | null;
+          assignment_id?: string | null;
           title?: string;
           message?: string;
           type?: string;
@@ -211,6 +224,7 @@ export type Database = {
         Relationships: [
           { foreignKeyName: "notifications_schedule_id_fkey"; columns: ["schedule_id"]; referencedRelation: "schedules"; referencedColumns: ["id"] },
           { foreignKeyName: "notifications_trip_id_fkey"; columns: ["trip_id"]; referencedRelation: "collection_trips"; referencedColumns: ["id"] },
+          { foreignKeyName: "notifications_assignment_id_fkey"; columns: ["assignment_id"]; referencedRelation: "assignments"; referencedColumns: ["id"] },
           { foreignKeyName: "notifications_user_id_fkey"; columns: ["user_id"]; referencedRelation: "profiles"; referencedColumns: ["id"] },
         ];
       };
@@ -371,6 +385,7 @@ export type Database = {
         Row: {
           id: string;
           area_id: string;
+          created_by: string | null;
           route_name: string;
           route_path: unknown | null;
           barangays: string[];
@@ -380,6 +395,7 @@ export type Database = {
         Insert: {
           id?: string;
           area_id: string;
+          created_by?: string | null;
           route_name: string;
           route_path?: unknown | null;
           barangays?: string[];
@@ -389,6 +405,7 @@ export type Database = {
         Update: {
           id?: string;
           area_id?: string;
+          created_by?: string | null;
           route_name?: string;
           route_path?: unknown | null;
           barangays?: string[];
@@ -397,6 +414,7 @@ export type Database = {
         };
         Relationships: [
           { foreignKeyName: "routes_area_id_fkey"; columns: ["area_id"]; referencedRelation: "areas"; referencedColumns: ["id"] },
+          { foreignKeyName: "routes_created_by_fkey"; columns: ["created_by"]; referencedRelation: "profiles"; referencedColumns: ["id"] },
         ];
       };
       schedules: {
@@ -511,6 +529,7 @@ export type Database = {
     };
     Views: { admin_users: { Row: { user_id: string | null }; Relationships: [] } };
     Functions: {
+      register_push_token: { Args: { token_value: string; platform_value: string }; Returns: undefined };
       pickup_service_area: { Args: { lng: number; lat: number }; Returns: string | null };
       admin_city_households: {
         Args: { target_region: string; target_city: string };

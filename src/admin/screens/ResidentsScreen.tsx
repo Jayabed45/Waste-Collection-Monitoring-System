@@ -17,6 +17,7 @@ export default function ResidentsScreen() {
   const { profiles, residences, areas, loading, failed, setUserAccess } = useAdminOperations();
   const [busyId, setBusyId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState('');
+  const [emailWarning, setEmailWarning] = useState('');
 
   const [cityKey, setCityKey] = useState('');
   const [chooseCity, setChooseCity] = useState(false);
@@ -34,11 +35,18 @@ export default function ResidentsScreen() {
   async function approve(userId: string, role: Role) {
     setBusyId(userId);
     setFeedback('');
+    setEmailWarning('');
     try {
-      await setUserAccess(userId, role, 'active');
+      const result = await setUserAccess(userId, role, 'active');
       setFeedback(`Account activated as ${role}.`);
+      if (!result.emailSent) setEmailWarning(`Account is active, but confirmation email was not sent: ${result.emailError || 'Check Gmail SMTP secrets and Edge Function logs.'}`);
     } catch (error) {
-      setFeedback(error instanceof Error ? error.message : 'Could not update account access.');
+      const message = error instanceof Error
+        ? error.message
+        : typeof error === 'object' && error !== null && 'message' in error && typeof error.message === 'string'
+          ? error.message
+          : 'Could not update account access. Check the account-access RPC and administrator permissions in Supabase.';
+      setFeedback(message);
     } finally {
       setBusyId(null);
     }
@@ -49,6 +57,7 @@ export default function ResidentsScreen() {
       <PageHeading title="Users & Residents" description="Pending approvals and registered households" />
       {failed && <Text style={s.muted}>Could not load user directory.</Text>}
       {feedback ? <Text style={s.successText}>{feedback}</Text> : null}
+      {emailWarning ? <Text style={s.errorText}>{emailWarning}</Text> : null}
 
       <Card title="Household pickup map">
         <Pressable accessibilityRole="button" accessibilityState={{ expanded: chooseCity }}

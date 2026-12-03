@@ -39,6 +39,9 @@ create table public.areas (
   id uuid primary key default gen_random_uuid(), name text not null unique check(trim(name)<>''), description text,
   city text, province text, locality text,
   boundary extensions.geometry(MultiPolygon,4326) check(boundary is null or (extensions.st_isvalid(boundary) and not extensions.st_isempty(boundary))),
+  center_latitude double precision check(center_latitude is null or center_latitude between -90 and 90),
+  center_longitude double precision check(center_longitude is null or center_longitude between -180 and 180),
+  created_by uuid references public.profiles(id) on delete set null,
   is_active boolean not null default true, created_at timestamptz not null default now()
 );
 create table public.residences (
@@ -59,6 +62,7 @@ create table public.trucks (
 create table public.routes (
   id uuid primary key default gen_random_uuid(),
   area_id uuid not null references public.areas(id),
+  created_by uuid references public.profiles(id) on delete set null,
   route_name text not null check(trim(route_name)<>''),
   barangays text[] not null default '{}',
   route_path extensions.geometry(LineString,4326),
@@ -88,6 +92,19 @@ create table public.collection_trips (
 );
 create unique index one_open_trip_per_truck on public.collection_trips(truck_id) where ended_at is null;
 create unique index one_open_trip_per_collector on public.collection_trips(collector_id) where ended_at is null;
+create function app_private.complete_schedule_on_trip_done()
+returns trigger language plpgsql security definer set search_path = '' as $$
+begin
+ if new.status='completed' and old.status is distinct from 'completed' then
+   update public.schedules s set status='completed'
+   from public.assignments a where a.id=new.assignment_id and s.id=a.schedule_id and s.status='scheduled';
+ end if;
+ return new;
+end $$;
+revoke all on function app_private.complete_schedule_on_trip_done() from public,anon,authenticated;
+create trigger complete_schedule_on_trip_done after update of status on public.collection_trips
+for each row execute function app_private.complete_schedule_on_trip_done();
+
 create table public.truck_locations (
   truck_id uuid primary key references public.trucks(id), trip_id uuid not null,
   foreign key(trip_id,truck_id) references public.collection_trips(id,truck_id),
@@ -109,13 +126,18 @@ create table public.push_tokens (
 );
 create table public.notifications (
   id uuid primary key default gen_random_uuid(), user_id uuid not null references public.profiles(id) on delete cascade,
-  schedule_id uuid references public.schedules(id) on delete set null, trip_id uuid references public.collection_trips(id),
+  schedule_id uuid references public.schedules(id) on delete set null,
+  trip_id uuid references public.collection_trips(id),
+  assignment_id uuid references public.assignments(id) on delete set null,
   title text not null, message text not null, type text not null, delivery_status public.delivery_status not null default 'queued',
   is_read boolean not null default false, sent_at timestamptz, created_at timestamptz not null default now(), check(type<>'proximity' or trip_id is not null)
 );
 create unique index one_proximity_notice on public.notifications(user_id,trip_id) where type='proximity';
 create unique index one_schedule_notice on public.notifications(user_id,schedule_id) where type='schedule' and schedule_id is not null;
 create unique index one_trip_started_notice on public.notifications(user_id,trip_id) where type='trip_started' and trip_id is not null;
+create unique index one_assignment_notice on public.notifications(user_id,assignment_id) where type='assignment' and assignment_id is not null;
+create unique index one_admin_trip_started_notice on public.notifications(user_id,trip_id) where type='admin_trip_started' and trip_id is not null;
+create unique index one_admin_trip_completed_notice on public.notifications(user_id,trip_id) where type='admin_trip_completed' and trip_id is not null;
 create table public.reports (
   id uuid primary key default gen_random_uuid(), reported_by uuid not null default auth.uid() references public.profiles(id), category text not null check(trim(category)<>''),
   description text not null check(trim(description)<>''), image_url text, status public.report_status not null default 'open',
@@ -206,7 +228,12 @@ create function app_private.can_read_schedule(target uuid) returns boolean langu
  when 'admin' then true
  when 'collector' then exists(select from public.assignments where collector_id=auth.uid() and schedule_id=target)
  when 'resident' then exists(select from public.schedules s join public.routes r on r.id=s.route_id
- join public.residences h on h.area_id=r.area_id where s.id=target and h.resident_id=auth.uid())
+ join public.residences h on h.resident_id=auth.uid()
+ left join public.areas home_area on home_area.id=h.area_id
+ where s.id=target and (h.area_id=r.area_id or exists(
+   select 1 from unnest(r.barangays) as route_area(name)
+   where lower(trim(route_area.name))=lower(trim(coalesce(nullif(trim(h.barangay),''),home_area.name,'')))
+ )))
  else false end
 $$;
 create function public.resident_schedule_collectors()
@@ -216,7 +243,11 @@ language sql stable security definer set search_path = '' as $$
    array_agg(distinct coalesce(nullif(btrim(p.full_name), ''), 'Collector')
      order by coalesce(nullif(btrim(p.full_name), ''), 'Collector'))
  from public.residences h
- join public.routes r on r.area_id = h.area_id
+ left join public.areas home_area on home_area.id=h.area_id
+ join public.routes r on (r.area_id=h.area_id or exists(
+   select 1 from unnest(r.barangays) as route_area(name)
+   where lower(trim(route_area.name))=lower(trim(coalesce(nullif(trim(h.barangay),''),home_area.name,'')))
+ ))
  join public.schedules s on s.route_id = r.id
  join public.assignments a on a.schedule_id = s.id
  join public.profiles p on p.id = a.collector_id and p.role = 'collector'
@@ -289,7 +320,16 @@ begin
    select h.resident_id,extensions.st_distance(h.location,new.location) as distance_m
    from public.residences h
    join public.profiles p on p.id=h.resident_id
-   where h.area_id=service_area_id and p.role='resident' and p.status='active'
+   join public.collection_trips t on t.id=new.trip_id
+   join public.assignments a on a.id=t.assignment_id
+   join public.schedules s on s.id=a.schedule_id
+   join public.routes route on route.id=s.route_id
+   where (h.area_id=service_area_id or (
+       coalesce(trim(h.barangay),'')<>'' and exists (
+         select 1 from unnest(route.barangays) as route_area(name)
+         where lower(trim(route_area.name))=lower(trim(h.barangay))
+       )
+     )) and p.role='resident' and p.status='active'
      and extensions.st_dwithin(h.location,new.location,2000)
  )
  insert into public.notifications(user_id,trip_id,title,message,type)
@@ -391,6 +431,85 @@ revoke all on function app_private.queue_trip_started_notice() from public,anon,
 create trigger queue_trip_started_notice after insert on public.collection_trips
 for each row execute function app_private.queue_trip_started_notice();
 
+create function app_private.queue_collector_assignment_notice()
+returns trigger language plpgsql security definer set search_path='' as $$
+declare collector_name text; route_name text; truck_name text; scheduled_date date; start_at time; end_at time;
+begin
+ select coalesce(nullif(trim(p.full_name),''),'Collector'),coalesce(nullif(trim(rt.route_name),''),ar.name),
+   tr.truck_number,s.collection_date,s.start_time,s.end_time
+ into collector_name,route_name,truck_name,scheduled_date,start_at,end_at
+ from public.schedules s join public.routes rt on rt.id=s.route_id
+ join public.areas ar on ar.id=rt.area_id join public.trucks tr on tr.id=new.truck_id
+ join public.profiles p on p.id=new.collector_id where s.id=new.schedule_id;
+ if route_name is null then return new; end if;
+ insert into public.notifications(user_id,assignment_id,title,message,type)
+ values(new.collector_id,new.id,'New collection assignment',
+   format('Hello %s, you were assigned to %s on %s from %s to %s with truck %s.',collector_name,route_name,
+     to_char(scheduled_date,'FMDay, FMMonth DD, YYYY'),to_char(start_at,'FMHH12:MI AM'),
+     to_char(end_at,'FMHH12:MI AM'),coalesce(truck_name,'your assigned truck')),'assignment')
+ on conflict(user_id,assignment_id) where type='assignment' and assignment_id is not null do nothing;
+ return new;
+end $$;
+revoke all on function app_private.queue_collector_assignment_notice() from public,anon,authenticated;
+create trigger queue_collector_assignment_notice after insert or update of collector_id,truck_id,schedule_id
+on public.assignments for each row execute function app_private.queue_collector_assignment_notice();
+
+create function app_private.queue_admin_trip_notice()
+returns trigger language plpgsql security definer set search_path='' as $$
+declare notice_type text; notice_title text; collector_name text; route_name text; truck_name text; scheduled_date date;
+begin
+ if tg_op='INSERT' and new.status='active' then
+   notice_type:='admin_trip_started'; notice_title:='Collection trip started';
+ elsif tg_op='UPDATE' and old.status is distinct from new.status and new.status='completed' then
+   notice_type:='admin_trip_completed'; notice_title:='Collection trip completed';
+ else return new; end if;
+ select coalesce(nullif(trim(p.full_name),''),'Collector'),coalesce(nullif(trim(rt.route_name),''),ar.name),
+   tr.truck_number,s.collection_date
+ into collector_name,route_name,truck_name,scheduled_date
+ from public.assignments a join public.schedules s on s.id=a.schedule_id
+ join public.routes rt on rt.id=s.route_id join public.areas ar on ar.id=rt.area_id
+ join public.trucks tr on tr.id=new.truck_id join public.profiles p on p.id=new.collector_id
+ where a.id=new.assignment_id;
+ if route_name is null then return new; end if;
+ if notice_type='admin_trip_started' then
+   insert into public.notifications(user_id,trip_id,title,message,type)
+   select p.id,new.id,notice_title,format('%s started %s on %s using truck %s.',collector_name,route_name,
+     to_char(scheduled_date,'FMDay, FMMonth DD, YYYY'),coalesce(truck_name,'a truck')),notice_type
+   from public.profiles p where p.role='admin' and p.status='active'
+   on conflict(user_id,trip_id) where type='admin_trip_started' and trip_id is not null do nothing;
+ else
+   insert into public.notifications(user_id,trip_id,title,message,type)
+   select p.id,new.id,notice_title,format('%s completed %s using truck %s.',collector_name,route_name,
+     coalesce(truck_name,'a truck')),notice_type
+   from public.profiles p where p.role='admin' and p.status='active'
+   on conflict(user_id,trip_id) where type='admin_trip_completed' and trip_id is not null do nothing;
+ end if;
+ return new;
+end $$;
+revoke all on function app_private.queue_admin_trip_notice() from public,anon,authenticated;
+create trigger queue_admin_trip_notice after insert or update of status on public.collection_trips
+for each row execute function app_private.queue_admin_trip_notice();
+
+create function app_private.queue_admin_missed_stop_notice()
+returns trigger language plpgsql security definer set search_path='' as $$
+declare collector_name text; location_name text;
+begin
+ if new.status not in ('missed','skipped') then return new; end if;
+ if tg_op='UPDATE' and old.status=new.status then return new; end if;
+ select coalesce(nullif(trim(p.full_name),''),'Collector'),coalesce(nullif(trim(new.residence_address),''),'a pickup location')
+ into collector_name,location_name from public.collection_trips t join public.profiles p on p.id=t.collector_id
+ where t.id=new.trip_id;
+ if collector_name is null then return new; end if;
+ insert into public.notifications(user_id,trip_id,title,message,type)
+ select p.id,new.trip_id,initcap(new.status::text)||' pickup stop',
+   format('%s recorded a %s pickup at %s.',collector_name,new.status::text,location_name),'admin_stop_outcome'
+ from public.profiles p where p.role='admin' and p.status='active';
+ return new;
+end $$;
+revoke all on function app_private.queue_admin_missed_stop_notice() from public,anon,authenticated;
+create trigger queue_admin_missed_stop_notice after insert or update of status on public.collection_logs
+for each row execute function app_private.queue_admin_missed_stop_notice();
+
 grant select on public.admin_users to authenticated;
 grant select on public.profiles,public.areas,public.residences,public.trucks,public.routes,public.schedules,public.assignments,public.collection_trips,public.truck_locations,public.collection_logs,public.push_tokens,public.notifications,public.reports,public.announcements to authenticated;
 
@@ -421,6 +540,17 @@ create policy admin_manage on public.announcements for all to authenticated usin
  with check ((select app_private.active_role())='admin');
 create policy service_areas on public.areas for select to authenticated using
  ((is_active and (select app_private.active_role())='resident') or app_private.can_read_area(id));
+
+create function public.pickup_service_area(lng double precision, lat double precision)
+returns uuid language sql stable security invoker set search_path = '' as $$
+ select a.id from public.areas a
+ where a.is_active and lng between -180 and 180 and lat between -90 and 90
+   and extensions.st_covers(a.boundary, extensions.st_setsrid(extensions.st_makepoint(lng,lat),4326))
+ order by extensions.st_area(a.boundary), a.id limit 1
+$$;
+revoke all on function public.pickup_service_area(double precision,double precision) from public,anon;
+grant execute on function public.pickup_service_area(double precision,double precision) to authenticated;
+
 create policy route_read on public.routes for select to authenticated using (
  ((select app_private.active_role())='resident' and app_private.can_read_area(area_id)) or
  exists(select from public.schedules s where s.route_id=routes.id and app_private.can_read_schedule(s.id)));
@@ -431,7 +561,24 @@ create policy assignment_read on public.assignments for select to authenticated 
 create policy truck_read on public.trucks for select to authenticated using
  (exists(select from public.assignments a where a.truck_id=trucks.id and a.collector_id=(select auth.uid())));
 create policy residence_read on public.residences for select to authenticated using
- ((select app_private.active_role())='admin' or ((select app_private.active_role())='resident' and resident_id=(select auth.uid())) or ((select app_private.active_role())='collector' and app_private.can_read_area(area_id)));
+ ((select app_private.active_role())='admin'
+  or ((select app_private.active_role())='resident' and resident_id=(select auth.uid()))
+  or ((select app_private.active_role())='collector'
+    and latitude is not null and longitude is not null
+    and not (latitude=0 and longitude=0)
+    and (
+      app_private.can_read_area(area_id)
+      or exists (
+        select 1 from public.assignments a
+        join public.schedules s on s.id=a.schedule_id
+        join public.routes r on r.id=s.route_id
+        where a.collector_id=(select auth.uid())
+          and (r.area_id=residences.area_id or (
+            coalesce(trim(residences.barangay),'')<>''
+            and exists (select 1 from unnest(r.barangays) b where lower(trim(b))=lower(trim(residences.barangay)))
+          ))
+      )
+    )));
 grant insert(resident_id,area_id,address,region,city,barangay,latitude,longitude),update(area_id,address,region,city,barangay,latitude,longitude) on public.residences to authenticated;
 grant delete on public.residences to authenticated;
 create policy residence_create on public.residences for insert to authenticated with check
@@ -440,6 +587,52 @@ create policy residence_edit on public.residences for update to authenticated us
  (resident_id=(select auth.uid()) and (select app_private.active_role())='resident');
 create policy residence_delete on public.residences for delete to authenticated using
  (resident_id=(select auth.uid()) and (select app_private.active_role())='resident');
+
+create function public.admin_city_households(target_region text, target_city text)
+returns table (
+ id uuid, resident_name text, address text, latitude double precision, longitude double precision,
+ waste_description text, image_url text, reported_at timestamptz, barangay text
+)
+language sql stable security invoker set search_path = '' as $$
+ select h.id, p.full_name::text, h.address, h.latitude::double precision, h.longitude::double precision,
+   w.description, w.image_url, w.created_at,
+   coalesce(nullif(trim(h.barangay),''),a.name) as barangay
+ from public.residences h
+ left join public.areas a on a.id=h.area_id
+ join public.profiles p on p.id=h.resident_id
+ left join lateral (
+   select r.description,r.image_url,r.created_at from public.reports r
+   where r.reported_by=p.id and r.category='Waste ready for pickup' and r.status in ('open','reviewing')
+   order by r.created_at desc,r.id desc limit 1
+ ) w on true
+ where (select app_private.active_role())='admin'
+   and p.role='resident' and p.status='active'
+   and lower(trim(coalesce(nullif(trim(h.region),''),a.province,'')))=lower(trim(target_region))
+   and (trim(target_city)='' or lower(trim(coalesce(nullif(trim(h.city),''),a.city,'')))=lower(trim(target_city)))
+ order by h.id
+$$;
+revoke all on function public.admin_city_households(text,text) from public,anon;
+grant execute on function public.admin_city_households(text,text) to authenticated;
+
+create function public.collector_itinerary(target_route uuid)
+returns table(path jsonb, stop_ids uuid[])
+language sql stable security invoker set search_path = public, extensions as $$
+ select extensions.st_asgeojson(r.route_path)::jsonb,
+   array(
+     select h.id from public.residences h
+     where h.latitude is not null and h.longitude is not null and not (h.latitude=0 and h.longitude=0)
+       and (h.area_id=r.area_id or (
+         coalesce(trim(h.barangay),'')<>''
+         and exists (select 1 from unnest(r.barangays) b where lower(trim(b))=lower(trim(h.barangay)))
+       ))
+     order by case when r.route_path is not null
+       then extensions.st_linelocatepoint(r.route_path,h.location::geometry) else 0 end,
+       h.address,h.id
+   )
+ from public.routes r where r.id=target_route
+$$;
+revoke all on function public.collector_itinerary(uuid) from public,anon;
+grant execute on function public.collector_itinerary(uuid) to authenticated;
 
 grant insert(assignment_id,collector_id,truck_id,status),update(status,ended_at) on public.collection_trips to authenticated;
 create policy trip_read on public.collection_trips for select to authenticated using
@@ -470,10 +663,24 @@ create policy token_read on public.push_tokens for select to authenticated using
  (user_id=(select auth.uid()) and (select app_private.active_role()) is not null);
 grant insert(user_id,expo_push_token,platform),update(expo_push_token,platform,is_active) on public.push_tokens to authenticated;
 create policy token_register on public.push_tokens for insert to authenticated with check
- (user_id=(select auth.uid()) and (select app_private.active_role())='resident');
+ (user_id=(select auth.uid()) and (select app_private.active_role()) is not null);
 create policy token_update on public.push_tokens for update to authenticated using
- (user_id=(select auth.uid()) and (select app_private.active_role())='resident') with check
- (user_id=(select auth.uid()) and (select app_private.active_role())='resident');
+ (user_id=(select auth.uid()) and (select app_private.active_role()) is not null) with check
+ (user_id=(select auth.uid()) and (select app_private.active_role()) is not null);
+create function public.register_push_token(token_value text,platform_value text)
+returns void language plpgsql security definer set search_path='' as $$
+begin
+ if auth.uid() is null or app_private.active_role() is null then
+   raise exception 'An active signed-in account is required to register push notifications.';
+ end if;
+ if token_value is null or trim(token_value)='' then raise exception 'A push token is required.'; end if;
+ if platform_value not in ('ios','android') then raise exception 'Unsupported push platform.'; end if;
+ insert into public.push_tokens(user_id,expo_push_token,platform,is_active)
+ values(auth.uid(),trim(token_value),platform_value,true)
+ on conflict(expo_push_token) do update set user_id=excluded.user_id,platform=excluded.platform,is_active=true;
+end $$;
+revoke all on function public.register_push_token(text,text) from public,anon;
+grant execute on function public.register_push_token(text,text) to authenticated;
 create policy notice_read on public.notifications for select to authenticated using
  (user_id=(select auth.uid()) and (select app_private.active_role()) is not null);
 grant update(is_read) on public.notifications to authenticated;
@@ -508,6 +715,27 @@ language sql stable security invoker set search_path='' as $$
 $$;
 revoke all on function public.dashboard_totals() from public, anon;
 grant execute on function public.dashboard_totals() to authenticated;
+
+create function public.admin_delete_assignment(target_id uuid)
+returns void language plpgsql security definer set search_path = '' as $$
+begin
+ if (select app_private.active_role()) is distinct from 'admin'::public.user_role then
+   raise exception 'Administrator access required' using errcode='42501';
+ end if;
+ delete from public.truck_locations tl using public.collection_trips t
+ where tl.trip_id=t.id and t.assignment_id=target_id;
+ delete from public.collection_logs cl using public.collection_trips t
+ where cl.trip_id=t.id and t.assignment_id=target_id;
+ update public.notifications n set trip_id=null
+ from public.collection_trips t
+ where n.trip_id=t.id and t.assignment_id=target_id and n.type<>'proximity';
+ delete from public.notifications n using public.collection_trips t
+ where n.trip_id=t.id and t.assignment_id=target_id and n.type='proximity';
+ delete from public.collection_trips where assignment_id=target_id;
+ delete from public.assignments where id=target_id;
+end $$;
+revoke all on function public.admin_delete_assignment(uuid) from public,anon;
+grant execute on function public.admin_delete_assignment(uuid) to authenticated;
 do $$
 begin
  if not exists (select from pg_publication where pubname='supabase_realtime') then

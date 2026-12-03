@@ -1,12 +1,12 @@
 import { Link } from 'expo-router';
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { Pressable, Text, TextInput, View } from 'react-native';
+import { useEffect, useMemo, useState } from 'react';
+import { Pressable, Text, View } from 'react-native';
 
 import type { RouteWithArea } from '@/backend/services/admin.service';
 import { StatusBadge } from '@/shared/components/StatusBadge';
-import { isPinnedResidentLocation } from '@/shared/utils/residenceFilters';
+import { filterRouteResidences, isPinnedResidentLocation } from '@/shared/utils/residenceFilters';
 import { BoundaryMap } from '../components/BoundaryMap';
-import type { Household, MapFocus, Outline, Position } from '../components/areaGeometry';
+import { boundsForPoints, type Household, type MapFocus, type Outline, type Position } from '../components/areaGeometry';
 import { Card } from '../components/Card';
 import { FormModal } from '../components/FormModal';
 import { PageHeading } from '../components/PageHeading';
@@ -47,14 +47,14 @@ function buildDynamicRoute(start: Position, stops: Position[]): Position[] {
 
 export default function ManageRoutesScreen() {
   const { routes, areas, loading, failed, addRoute, editRoute, setRouteActive, removeRoute } = usePhase1();
-  const { residences } = useAdminOperations();
+  const { residences, liveTrucks, failed: operationsFailed, loadError: operationsError } = useAdminOperations();
   const [busyId, setBusyId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [viewingRoute, setViewingRoute] = useState<RouteWithArea | null>(null);
 
-  const [form, setForm] = useState({ route_name: '', area_ids: [] as string[], is_active: true });
-  const nameEdited = useRef(false);
+  const [form, setForm] = useState({ area_ids: [] as string[], is_active: true });
   const [startPoint, setStartPoint] = useState<Position | null>(null);
   const [animState, setAnimState] = useState({ key: '', step: 0 });
   const [animRun, setAnimRun] = useState(0);
@@ -75,6 +75,21 @@ export default function ManageRoutesScreen() {
     () => selectedAreas.map(a => a.name),
     [selectedAreas],
   );
+  const generatedRouteName = selectedBarangayNames.length ? `${selectedBarangayNames[0]} Route` : '';
+  const scheduledAreaIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const route of routes) {
+      if (route.scheduleCount === 0) continue;
+      ids.add(route.area_id);
+      for (const area of areas) {
+        if ((route.barangays ?? []).some(name => name.trim().toLowerCase() === area.name.trim().toLowerCase())) {
+          ids.add(area.id);
+        }
+      }
+    }
+    return ids;
+  }, [routes, areas]);
+  const editingRoute = editingId ? routes.find(route => route.id === editingId) : null;
 
   const matchingHouseholds = useMemo<Household[]>(() => {
     if (!selectedAreas.length) return [];
@@ -147,21 +162,44 @@ export default function ManageRoutesScreen() {
       ...matchingHouseholds.map(h => [h.longitude, h.latitude] as Position),
       ...(startPoint ? [startPoint] : []),
     ];
-    if (!pts.length) return null;
-    let west = 180, south = 90, east = -180, north = -90;
-    for (const [lng, lat] of pts) {
-      west = Math.min(west, lng); east = Math.max(east, lng);
-      south = Math.min(south, lat); north = Math.max(north, lat);
-    }
-    return { bounds: [[west - 0.002, south - 0.002], [east + 0.002, north + 0.002]] };
-  }, [matchingHouseholds, startPoint]);
+    return boundsForPoints([...pts, ...mapOutlines.flat(3)]);
+  }, [matchingHouseholds, startPoint, mapOutlines]);
+
+  const viewingRouteAreas = viewingRoute
+    ? areas.filter(area => area.id === viewingRoute.area_id || (viewingRoute.barangays ?? []).some(
+      name => name.trim().toLowerCase() === area.name.trim().toLowerCase(),
+    ))
+    : [];
+  const viewingRouteOutlines = viewingRouteAreas.map(area => area.outline.coordinates).filter(outline => outline.length > 0);
+  const viewingRouteHouseholds = viewingRoute ? filterRouteResidences(residences, {
+    areaId: viewingRoute.area_id,
+    areaName: viewingRoute.areaName,
+    barangays: viewingRoute.barangays,
+  }).map(residence => ({
+    id: residence.id,
+    resident_name: residence.residentName,
+    address: residence.address,
+    latitude: residence.latitude,
+    longitude: residence.longitude,
+    waste_description: null,
+    image_url: null,
+    reported_at: null,
+    barangay: residence.barangay ?? residence.areaName,
+  })) : [];
+  const viewingRoutePath = viewingRoute?.geojson?.coordinates ?? [];
+  const viewingLiveTruck = liveTrucks.find(truck => truck.routeId === viewingRoute?.id) ?? null;
+  const viewingRouteFocus = boundsForPoints([
+    ...viewingRoutePath,
+    ...viewingRouteHouseholds.map(home => [home.longitude, home.latitude] as Position),
+    ...viewingRouteOutlines.flat(3),
+    ...(viewingLiveTruck ? [[viewingLiveTruck.longitude, viewingLiveTruck.latitude] as Position] : []),
+  ]);
 
   function openCreate() {
     setEditingId(null);
     setFormError('');
-    nameEdited.current = false;
     setStartPoint(null);
-    setForm({ route_name: '', area_ids: [], is_active: true });
+    setForm({ area_ids: [], is_active: true });
     setModalOpen(true);
   }
 
@@ -169,7 +207,6 @@ export default function ManageRoutesScreen() {
     setEditingId(route.id);
     setFormError('');
     setFeedback('');
-    nameEdited.current = true;
     const savedNames = new Set((route.barangays ?? []).map(n => n.trim().toLowerCase()));
     const matchedIds = areas
       .filter(a => a.id === route.area_id || savedNames.has(a.name.trim().toLowerCase()))
@@ -177,7 +214,6 @@ export default function ManageRoutesScreen() {
     const coords = route.geojson?.coordinates ?? [];
     setStartPoint(coords.length ? coords[0] : null);
     setForm({
-      route_name: route.route_name,
       area_ids: matchedIds.length ? matchedIds : [route.area_id],
       is_active: route.is_active,
     });
@@ -185,16 +221,19 @@ export default function ManageRoutesScreen() {
   }
 
   function toggleBarangay(areaId: string) {
+    setFormError('');
     setForm(f => {
       const exists = f.area_ids.includes(areaId);
-      const nextIds = exists ? f.area_ids.filter(id => id !== areaId) : [...f.area_ids, areaId];
-      const nextNames = activeAreas.filter(a => nextIds.includes(a.id)).map(a => a.name);
-      const autoName = nextNames.length ? `${nextNames.join(' + ')} Route` : '';
-      return {
-        ...f,
-        area_ids: nextIds,
-        route_name: nameEdited.current ? f.route_name : autoName,
-      };
+      const belongsToEditingRoute = Boolean(editingRoute && (
+        editingRoute.area_id === areaId || (editingRoute.barangays ?? []).some(name =>
+          name.trim().toLowerCase() === activeAreas.find(area => area.id === areaId)?.name.trim().toLowerCase(),
+        )
+      ));
+      if (!exists && scheduledAreaIds.has(areaId) && !belongsToEditingRoute) return f;
+      const nextIds = exists
+        ? f.area_ids.filter(id => id !== areaId)
+        : editingId ? [...f.area_ids, areaId] : [areaId];
+      return { ...f, area_ids: nextIds };
     });
   }
 
@@ -207,8 +246,14 @@ export default function ManageRoutesScreen() {
   async function handleSubmit() {
     setFormError('');
     setFeedback('');
-    if (!form.route_name.trim()) { setFormError('Route name is required.'); return; }
     if (!form.area_ids.length) { setFormError('Select at least one barangay.'); return; }
+    if (!editingId && form.area_ids.some(id => scheduledAreaIds.has(id))) {
+      setFormError('That barangay already has a scheduled route. Choose another area.');
+      return;
+    }
+    if (!generatedRouteName) { setFormError('Select a barangay to name this route.'); return; }
+    const selectedNames = areas.filter(area => form.area_ids.includes(area.id)).map(area => area.name);
+    const routeName = `${selectedNames[0]} Route`;
     const primaryAreaId = form.area_ids[0];
     const route_path = dynamicPath.length >= 2
       ? { type: 'LineString' as const, coordinates: dynamicPath }
@@ -218,7 +263,7 @@ export default function ManageRoutesScreen() {
     try {
       if (editingId) {
         await editRoute(editingId, {
-          route_name: form.route_name,
+          route_name: routeName,
           area_id: primaryAreaId,
           barangays: selectedBarangayNames,
           route_path,
@@ -227,7 +272,7 @@ export default function ManageRoutesScreen() {
         setFeedback('Route updated.');
       } else {
         await addRoute({
-          route_name: form.route_name,
+          route_name: routeName,
           area_id: primaryAreaId,
           barangays: selectedBarangayNames,
           route_path,
@@ -277,10 +322,12 @@ export default function ManageRoutesScreen() {
         backHref="/admin/manage"
         backLabel="Back to Manage"
       />
+      {operationsFailed && <Text style={s.errorText}>Could not load registered pickup locations. {operationsError}</Text>}
       {failed && <Text style={s.errorText}>Could not load routes.</Text>}
       {!!feedback && <Text style={s.successText}>{feedback}</Text>}
 
       <Card title={`All Routes (${routes.length})`} action="+ Create" onPress={openCreate}>
+        <Text style={s.muted}>Tap a route name to view its planned path and any active collector.</Text>
         {loading && routes.length === 0 ? (
           <Text style={s.muted}>Loading…</Text>
         ) : routes.length === 0 ? (
@@ -294,25 +341,35 @@ export default function ManageRoutesScreen() {
               <View key={r.id} style={[s.listItem, i === routes.length - 1 && s.lineLast]}>
                 <View style={s.spread}>
                   <View style={{ flex: 1, gap: 2 }}>
-                    <Text style={s.itemTitle}>{r.route_name}</Text>
+                    <Pressable accessibilityRole="button" accessibilityLabel={`View ${r.route_name} map`}
+                      onPress={() => setViewingRoute(r)}>
+                      <Text style={s.itemTitle}>{r.route_name}</Text>
+                    </Pressable>
                     <Text style={s.muted}>
                       {areaLabel}{stopsCount >= 2 ? ` · ${stopsCount} route points` : ''}
                     </Text>
+                    <Text style={s.muted}>{r.created_by ? 'Created by Admin' : 'Creator not recorded'}</Text>
                   </View>
-                  <StatusBadge status={r.is_active ? 'active' : 'inactive'} />
+                  <View style={s.row}>
+                    <StatusBadge status={r.is_active ? 'active' : 'inactive'} />
+                    {r.scheduleCount > 0 && <StatusBadge status="scheduled" />}
+                  </View>
                 </View>
                 <View style={s.spread}>
                   <View style={s.row}>
-                    {r.is_active && <Link style={s.link} href={{ pathname: '/admin/schedules', params: { routeId: r.id } }}>Schedule</Link>}
+                    {r.scheduleCount === 0 && r.is_active && <Link style={s.link}
+                      href={{ pathname: '/admin/schedules', params: { routeId: r.id, assignAfter: '1' } }}>
+                      Schedule &amp; Assign
+                    </Link>}
                     <Pressable accessibilityRole="button" hitSlop={8} disabled={busy} onPress={() => startEdit(r)}>
                       <Text style={s.link}>Edit ›</Text>
                     </Pressable>
-                    <Pressable accessibilityRole="button" hitSlop={8} disabled={busy} onPress={() => handleToggle(r.id, r.is_active)}>
+                    {r.scheduleCount === 0 && <Pressable accessibilityRole="button" hitSlop={8} disabled={busy} onPress={() => handleToggle(r.id, r.is_active)}>
                       <Text style={s.link}>{r.is_active ? 'Deactivate' : 'Activate'}</Text>
-                    </Pressable>
+                    </Pressable>}
                   </View>
                   {r.scheduleCount > 0 ? (
-                    <Text style={s.muted}>{r.scheduleCount} schedule{r.scheduleCount === 1 ? '' : 's'} · Deactivate to archive</Text>
+                    <Text style={s.muted}>{r.scheduleCount} schedule{r.scheduleCount === 1 ? '' : 's'} · Edit only</Text>
                   ) : (
                     <Pressable accessibilityRole="button" hitSlop={8} disabled={busy} onPress={() => handleRemove(r.id)}>
                       <Text style={[s.link, { color: '#853825' }]}>Delete</Text>
@@ -327,36 +384,35 @@ export default function ManageRoutesScreen() {
 
       <FormModal
         visible={modalOpen}
-        title={editingId ? `Edit Route (${form.route_name || 'Selected'})` : 'Create New Route'}
+        title={editingId ? `Edit Route (${generatedRouteName || 'Selected'})` : 'Create New Route'}
         onClose={closeModal}
       >
-        <Text style={s.fieldLabel}>Route Name (auto-filled from selected barangays)</Text>
-        <TextInput
-          style={s.textInput}
-          value={form.route_name}
-          onChangeText={v => {
-            nameEdited.current = v.trim().length > 0;
-            setForm(f => ({ ...f, route_name: v }));
-          }}
-          placeholder="e.g. Barangay A + Barangay B Route"
-          autoCapitalize="words"
-        />
-        <Text style={s.fieldLabel}>Service Areas / Barangays (select one or more)</Text>
+        <Text style={s.fieldLabel}>Route Name</Text>
+        <View style={s.textInput}><Text style={s.itemTitle}>{generatedRouteName || 'Select a barangay below'}</Text></View>
+        <Text style={s.fieldLabel}>Service Area / Barangay</Text>
         {activeAreas.length === 0 ? (
           <Text style={s.muted}>No active service areas — add a barangay first.</Text>
         ) : (
           <View style={s.chipRow}>
             {activeAreas.map(a => {
               const selected = form.area_ids.includes(a.id);
+              const scheduledElsewhere = scheduledAreaIds.has(a.id) && !selected && !(
+                editingRoute && (editingRoute.area_id === a.id || (editingRoute.barangays ?? []).some(name =>
+                  name.trim().toLowerCase() === a.name.trim().toLowerCase(),
+                ))
+              );
               return (
                 <Pressable
                   key={a.id}
-                  accessibilityRole="checkbox"
-                  accessibilityState={{ checked: selected }}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected, disabled: scheduledElsewhere }}
+                  disabled={scheduledElsewhere}
                   onPress={() => toggleBarangay(a.id)}
-                  style={[s.chip, selected && s.chipSelected]}
+                  style={[s.chip, selected && s.chipSelected, scheduledElsewhere && s.buttonPressed]}
                 >
-                  <Text style={[s.chipText, selected && s.chipTextSelected]}>{a.name}</Text>
+                  <Text style={[s.chipText, selected && s.chipTextSelected]}>
+                    {a.name}{scheduledElsewhere ? ' · Scheduled' : ''}
+                  </Text>
                 </Pressable>
               );
             })}
@@ -366,9 +422,9 @@ export default function ManageRoutesScreen() {
         <Text style={s.fieldLabel}>Dynamic Route Builder</Text>
         <Text style={s.muted}>
           {matchingHouseholds.length
-            ? `${matchingHouseholds.length} registered trash pin(s) found. Double-tap the map to set "Start here" and generate an animated route.`
+            ? `${matchingHouseholds.length} registered trash pin(s) found. Double-tap or press and hold the map to set "Start here" and generate an animated route.`
             : form.area_ids.length
-              ? 'No registered resident pins in the selected barangay(s) yet. Double-tap the map to set a start point.'
+              ? 'No registered resident pins in the selected barangay(s) yet. Double-tap or press and hold the map to set a start point.'
               : 'Select one or more barangays above to load registered resident trash pins.'}
         </Text>
         <BoundaryMap
@@ -449,6 +505,32 @@ export default function ManageRoutesScreen() {
             {submitting ? 'Saving…' : editingId ? 'Save Changes' : 'Create Route'}
           </Text>
         </Pressable>
+      </FormModal>
+      <FormModal
+        visible={Boolean(viewingRoute)}
+        title={viewingRoute?.route_name ?? 'Route map'}
+        onClose={() => setViewingRoute(null)}
+      >
+        {!!viewingRoute && <>
+          <Text style={s.muted}>{viewingRoute.created_by ? 'Route created by Admin.' : 'Creator not recorded for this route.'}</Text>
+          {viewingLiveTruck ? <Text style={s.successText}>
+            {viewingLiveTruck.collectorName} is collecting with {viewingLiveTruck.truckNumber}.
+          </Text> : <Text style={s.muted}>No collector is currently reporting a live location on this route.</Text>}
+          <BoundaryMap
+            outline={emptyOutline}
+            outlines={viewingRouteOutlines}
+            draft={null}
+            focus={viewingRouteFocus}
+            routePath={viewingRoutePath}
+            startPoint={viewingRoutePath[0] ?? null}
+            routeHead={viewingLiveTruck ? [viewingLiveTruck.longitude, viewingLiveTruck.latitude] : null}
+            households={viewingRouteHouseholds}
+            onPoint={() => {}}
+          />
+          {!viewingRoutePath.length && <Text style={s.muted}>
+            No saved route line yet. Edit this route and double-tap or press and hold the map to choose its start point.
+          </Text>}
+        </>}
       </FormModal>
     </>
   );

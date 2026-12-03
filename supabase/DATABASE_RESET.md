@@ -21,7 +21,7 @@ Run these files in the Supabase SQL Editor, one at a time, in this order:
 13. `pickup_service_area.sql`.
 14. `allow_residence_delete.sql`.
 15. `dashboard_active_routes.sql`.
-16. Apply the remaining files in `migrations/` in filename order, beginning with `20261130000100_scope_collector_logs_to_assignment_route.sql` and ending with `20261203000200_resident_schedule_trip_notifications.sql`.
+16. Apply the remaining files in `migrations/` in filename order, beginning with `20261130000100_scope_collector_logs_to_assignment_route.sql` and continuing through the latest migration, including `20261203000700_role_based_push_notifications.sql`, `20261203000800_collectors_read_assigned_route_stops.sql`, `20261203000900_admin_route_creator.sql`, `20261203001000_account_access_rpc.sql`, and `20261203001100_admin_created_barangays.sql`.
 17. `restore_profiles_after_fresh_schema.sql` — restores the saved profile names, contact fields, roles, statuses, and timestamps, then removes the temporary backup.
 
 Do not run `reset_all_data.sql` during this flow; it removes `auth.users` and is a different operation. Do not leave the profile backup table in place after setup. If a step fails, stop and fix that step before continuing; do not rerun the destructive drop script unless the existing backup has first been restored or deliberately removed.
@@ -33,7 +33,7 @@ All 14 application tables in `schema.sql` are used by the current app or its dat
 | Table | App-used fields |
 | --- | --- |
 | `profiles` | `id`, `full_name`, `phone_number`, `avatar_url`, `role`, `status`, `created_at`, `updated_at` |
-| `areas` | `id`, `name`, `city`, `province`, `locality`, `description`, `boundary`, `is_active`, `created_at` |
+| `areas` | `id`, `name`, `city`, `province`, `locality`, `description`, `boundary`, `center_latitude`, `center_longitude`, `created_by`, `is_active`, `created_at` |
 | `residences` | `id`, `resident_id`, `area_id`, `address`, `region`, `city`, `barangay`, `latitude`, `longitude`, generated `location`, `created_at`, `updated_at` |
 | `trucks` | `id`, `truck_number`, `plate_number`, `capacity_kg`, `status`, `created_at`, `updated_at` |
 | `routes` | `id`, `area_id`, `route_name`, `route_path`, `barangays`, `is_active`, `created_at` |

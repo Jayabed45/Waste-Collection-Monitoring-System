@@ -153,7 +153,7 @@ create trigger complete_schedule_on_trip_done
 create or replace function public.admin_delete_assignment(target_id uuid)
 returns void language plpgsql security definer set search_path = '' as $$
 begin
-  if (select app_private.active_role()) <> 'admin' then
+  if (select app_private.active_role()) is distinct from 'admin'::public.user_role then
     raise exception 'Administrator access required' using errcode = '42501';
   end if;
 

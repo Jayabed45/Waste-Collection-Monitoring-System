@@ -47,6 +47,8 @@ export default function ActiveCollectionScreen() {
     activeTrip,
     logs,
     residences,
+    failed: dataFailed,
+    loadError,
     truckLocations,
     primaryTruck,
     startTrip,
@@ -627,6 +629,7 @@ export default function ActiveCollectionScreen() {
       </View>
 
       <Card title="Live GPS Telemetry">
+        {dataFailed && <Text accessibilityRole="alert" style={base.errorText}>{loadError || 'Could not load assigned collection data.'}</Text>}
         <TrackingPreview
           path={
             activeLocation && path.length > 0

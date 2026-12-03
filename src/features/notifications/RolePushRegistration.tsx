@@ -2,26 +2,28 @@ import Constants from 'expo-constants';
 import { useEffect } from 'react';
 import { Platform } from 'react-native';
 
-import { saveResidentPushToken } from '@/backend/services/portal.service';
+import { savePushToken } from '@/backend/services/portal.service';
 import { supabase } from '@/backend/supabase';
 import { useAuthSession } from '@/features/auth/AuthSession';
 import { getNotifications } from './getNotifications';
 
-export function ResidentPushRegistration() {
+export function RolePushRegistration() {
   const { profile } = useAuthSession();
 
   useEffect(() => {
     let active = true;
-    const userId = profile?.role === 'resident' ? profile.id : null;
-    if (!userId || !supabase || (Platform.OS !== 'ios' && Platform.OS !== 'android')) {
+    const userId = profile?.status === 'active' ? profile.id : null;
+    const platform = Platform.OS;
+    if (!userId || !supabase || (platform !== 'ios' && platform !== 'android')) {
       return () => { active = false; };
     }
+    const pushPlatform: 'ios' | 'android' = platform === 'ios' ? 'ios' : 'android';
 
     async function register() {
       const notifications = getNotifications();
       if (!notifications) return;
       try {
-        if (Platform.OS === 'android') {
+        if (platform === 'android') {
           await notifications.setNotificationChannelAsync('collection-updates', {
             name: 'Collection updates',
             importance: notifications.AndroidImportance.HIGH,
@@ -35,21 +37,20 @@ export function ResidentPushRegistration() {
 
         const projectId = Constants.expoConfig?.extra?.eas?.projectId ?? Constants.easConfig?.projectId;
         if (!projectId) throw new Error('Expo project ID is missing from the app configuration.');
-        const pushToken = await notifications.getExpoPushTokenAsync({ projectId });
-        const token = pushToken.data;
+        const token = (await notifications.getExpoPushTokenAsync({ projectId })).data;
         if (!active || !supabase || typeof token !== 'string' || token.length === 0) return;
 
-        if (Platform.OS === 'ios' || Platform.OS === 'android') {
-          await saveResidentPushToken(supabase, userId!, token, Platform.OS);
-        }
+        await savePushToken(supabase, token, pushPlatform);
+        const { error } = await supabase.functions.invoke('deliver-user-notifications', { body: {} });
+        if (error) console.warn('Could not deliver queued notifications after push registration:', error.message);
       } catch (error) {
-        if (active) console.warn('Could not register resident push notifications:', error);
+        if (active) console.warn('Could not register push notifications:', error);
       }
     }
 
     void register();
     return () => { active = false; };
-  }, [profile?.id, profile?.role]);
+  }, [profile?.id, profile?.role, profile?.status]);
 
   return null;
 }

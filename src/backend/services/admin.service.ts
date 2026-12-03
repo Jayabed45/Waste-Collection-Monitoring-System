@@ -3,7 +3,9 @@ import { isPinnedResidentLocation } from '@/shared/utils/residenceFilters';
 import { philippinesDateISO } from '@/shared/utils/philippinesTime';
 import {
   createCollectorAccount,
+  approveAccountAndNotify,
   provisionAccount,
+  type AccountApprovalResult,
   type CreatedCollectorCredentials,
   type Profile,
   type Role,
@@ -120,11 +122,14 @@ export type AreaRow = Omit<Tables['areas']['Row'], 'boundary'> & {
 export type AreaInput = {
   name: string; city: string; province: string; locality: string; description?: string;
   boundary?: AreaRow['outline'];
+  center_latitude?: number | null;
+  center_longitude?: number | null;
+  created_by?: string | null;
 };
 
 export async function fetchAreas(client: Client): Promise<AreaRow[]> {
   const { data, error } = await client.from('areas')
-    .select('id,name,city,province,locality,description,is_active,created_at,outline:area_outline')
+    .select('id,name,city,province,locality,description,center_latitude,center_longitude,created_by,is_active,created_at,outline:area_outline')
     .order('name').order('city').overrideTypes<AreaRow[], { merge: false }>();
   if (error) throw new Error(error.message);
   return data ?? [];
@@ -134,12 +139,17 @@ function areaDetails(input: AreaInput) {
   return {
     name: input.name.trim(), city: input.city.trim(), province: input.province.trim() || null,
     locality: input.locality.trim() || null, description: input.description?.trim() || null,
+    center_latitude: input.center_latitude ?? null,
+    center_longitude: input.center_longitude ?? null,
   };
 }
 
 export async function createArea(client: Client, input: AreaInput): Promise<void> {
-  if (!input.boundary) throw new Error('Draw the service area boundary.');
-  const { error } = await client.from('areas').insert({ ...areaDetails(input), boundary: input.boundary });
+  const { error } = await client.from('areas').insert({
+    ...areaDetails(input),
+    boundary: input.boundary ?? null,
+    ...(input.created_by ? { created_by: input.created_by } : {}),
+  });
   if (error) throw new Error(error.message);
 }
 
@@ -174,6 +184,7 @@ export type RouteRow = Tables['routes']['Row'];
 export type RouteInput = {
   route_name: string;
   area_id: string;
+  created_by?: string | null;
   barangays?: string[];
   route_path?: RouteGeoJSON | null;
 };
@@ -191,6 +202,8 @@ export async function fetchRoutes(client: Client): Promise<RouteWithArea[]> {
     if (fallback.error) throw new Error('Could not load routes.');
     rows = fallback.data;
   }
+  if (areasRes.error) throw new Error(`Could not load route service areas: ${areasRes.error.message}`);
+  if (schedulesRes.error) throw new Error(`Could not check route schedules: ${schedulesRes.error.message}`);
   const areaMap = new Map((areasRes.data ?? []).map(a => [a.id, a.name]));
   const scheduleCounts = new Map<string, number>();
   for (const schedule of schedulesRes.data ?? []) {
@@ -207,6 +220,7 @@ export async function createRoute(client: Client, input: RouteInput): Promise<vo
   const payload: Tables['routes']['Insert'] = {
     route_name: input.route_name.trim(),
     area_id: input.area_id,
+    ...(input.created_by ? { created_by: input.created_by } : {}),
     ...(input.barangays ? { barangays: input.barangays } : {}),
     ...(input.route_path !== undefined ? { route_path: input.route_path } : {}),
   };
@@ -389,13 +403,18 @@ export async function fetchAssignments(client: Client): Promise<AssignmentFull[]
 }
 
 export async function createAssignment(client: Client, input: AssignmentInput): Promise<void> {
-  const { error } = await client.from('assignments').insert({
+  const { data, error } = await client.from('assignments').insert({
     collector_id: input.collector_id,
     truck_id: input.truck_id,
     schedule_id: input.schedule_id,
     assigned_by: input.assigned_by,
-  });
-  if (error) throw new Error(error.message ?? 'Could not create assignment. Check for conflicts.');
+  }).select('id').single();
+  if (error || !data) throw new Error(error?.message ?? 'Could not create assignment. Check for conflicts.');
+  void client.functions.invoke('deliver-user-notifications', { body: { assignmentId: data.id } })
+    .then(({ error: pushError }) => {
+      if (pushError) console.warn('Assignment saved, but collector push delivery could not be started:', pushError.message);
+    })
+    .catch(error => console.warn('Assignment saved, but collector push delivery could not be started:', error));
 }
 
 export async function updateAssignment(
@@ -408,7 +427,7 @@ export async function updateAssignment(
     assigned_by: string;
   },
 ): Promise<void> {
-  const { error } = await client
+  const { data, error } = await client
     .from('assignments')
     .update({
       collector_id: input.collector_id,
@@ -416,8 +435,15 @@ export async function updateAssignment(
       schedule_id: input.schedule_id,
       assigned_by: input.assigned_by,
     })
-    .eq('id', input.assignmentId);
-  if (error) throw new Error(error.message ?? 'Could not update assignment. Check for conflicts.');
+    .eq('id', input.assignmentId)
+    .select('id')
+    .single();
+  if (error || !data) throw new Error(error?.message ?? 'Could not update assignment. Check for conflicts.');
+  void client.functions.invoke('deliver-user-notifications', { body: { assignmentId: data.id } })
+    .then(({ error: pushError }) => {
+      if (pushError) console.warn('Assignment updated, but collector push delivery could not be started:', pushError.message);
+    })
+    .catch(error => console.warn('Assignment updated, but collector push delivery could not be started:', error));
 }
 
 export async function deleteAssignment(client: Client, assignmentId: string): Promise<void> {
@@ -450,6 +476,9 @@ export type AdminPendingScheduleReport = AdminScheduleRow & {
 export type AdminTruckLive = Tables['truck_locations']['Row'] & {
   truckNumber: string;
   plateNumber: string;
+  routeId: string | null;
+  routeName: string;
+  collectorName: string;
 };
 
 export type AdminReportItem = Tables['reports']['Row'] & {
@@ -537,13 +566,15 @@ export async function fetchAdminOperations(client: Client): Promise<AdminOperati
       client.from('collection_logs').select('*').order('collected_at', { ascending: false }),
     ]);
 
-  if (
-    schedulesRes.error || routesRes.error || areasRes.error || assignmentsRes.error ||
-    tripsRes.error || locationsRes.error || trucksRes.error || profilesRes.error ||
-    residencesRes.error || reportsRes.error || collectionLogsRes.error
-  ) {
-    throw new Error('Admin operational data unavailable');
-  }
+  const failedQuery = [
+    ['schedules', schedulesRes.error?.message], ['routes', routesRes.error?.message],
+    ['service areas', areasRes.error?.message], ['assignments', assignmentsRes.error?.message],
+    ['collection trips', tripsRes.error?.message], ['truck locations', locationsRes.error?.message],
+    ['trucks', trucksRes.error?.message], ['profiles', profilesRes.error?.message],
+    ['registered residences', residencesRes.error?.message], ['resident reports', reportsRes.error?.message],
+    ['collection logs', collectionLogsRes.error?.message],
+  ].find(([, message]) => message);
+  if (failedQuery) throw new Error(`Could not load ${failedQuery[0]}: ${failedQuery[1]}`);
 
   const areaMap = new Map((areasRes.data ?? []).map(a => [a.id, a.name]));
   const routeMap = new Map((routesRes.data ?? []).map(r => [r.id, r]));
@@ -596,12 +627,20 @@ export async function fetchAdminOperations(client: Client): Promise<AdminOperati
   const activeTripIds = new Set(
     trips.filter(t => t.status === 'active' || t.status === 'paused').map(t => t.id),
   );
+  const tripById = new Map(trips.map(trip => [trip.id, trip]));
   const liveTrucks: AdminTruckLive[] = (locationsRes.data ?? [])
     .filter(loc => activeTripIds.has(loc.trip_id))
     .map(loc => {
       const truck = truckMap.get(loc.truck_id);
+      const trip = tripById.get(loc.trip_id);
+      const assignment = trip ? assignmentMap.get(trip.assignment_id) : undefined;
+      const schedule = assignment ? scheduleMap.get(assignment.schedule_id) : undefined;
+      const route = schedule ? routeMap.get(schedule.route_id) : undefined;
       return {
         ...loc,
+        routeId: route?.id ?? null,
+        routeName: route?.route_name ?? 'Collection Route',
+        collectorName: trip ? profileMap.get(trip.collector_id)?.full_name || 'Collector' : 'Collector',
         truckNumber: truck?.truck_number ?? 'Truck',
         plateNumber: truck?.plate_number ?? '—',
       };
@@ -718,8 +757,12 @@ export async function updateReportStatus(
 export async function approveUserAccount(
   client: Client,
   input: { userId: string; role: Role; status: Profile['status'] },
-): Promise<void> {
-  await provisionAccount(client, input.userId, input.role, input.status);
+): Promise<AccountApprovalResult> {
+  if (input.status !== 'active') {
+    await provisionAccount(client, input.userId, input.role, input.status);
+    return { emailSent: false };
+  }
+  return approveAccountAndNotify(client, { userId: input.userId, role: input.role });
 }
 
 // ─── Auto-populate Areas & Routes from registered pinned residences ──────────
