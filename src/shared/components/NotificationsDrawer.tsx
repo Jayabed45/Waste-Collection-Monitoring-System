@@ -188,44 +188,27 @@ const ds = StyleSheet.create({
     fontWeight: '700',
     color: green,
   },
-  footer: {
-    padding: 14,
-    borderTopWidth: 1,
-    borderTopColor: '#e4ebe5',
-    backgroundColor: '#ffffff',
-  },
-  footerBtn: {
-    backgroundColor: '#edf7ee',
-    borderRadius: 10,
-    paddingVertical: 10,
-    alignItems: 'center',
-    borderWidth: 1,
-    borderColor: '#cce6d0',
-  },
-  footerBtnText: {
-    color: forest,
-    fontSize: 13,
-    fontWeight: '700',
-  },
 });
 
 export function NotificationsDrawer({
   visible,
   items,
   loading,
+  failed,
   unreadCount,
   onClose,
+  onRetry,
   onMarkRead,
-  onViewAll,
   extraContent,
 }: {
   visible: boolean;
   items: NotificationItem[];
   loading: boolean;
+  failed: boolean;
   unreadCount: number;
   onClose: () => void;
+  onRetry: () => void | Promise<void>;
   onMarkRead: (id: string) => void | Promise<void>;
-  onViewAll?: () => void;
   extraContent?: ReactNode;
 }) {
   const { width } = useWindowDimensions();
@@ -347,12 +330,20 @@ export function NotificationsDrawer({
                 <View style={ds.emptyBox}>
                   <Text style={ds.emptySub}>Loading notifications…</Text>
                 </View>
+              ) : failed && items.length === 0 ? (
+                <View style={ds.emptyBox}>
+                  <Text style={ds.emptyTitle}>Could not load notifications</Text>
+                  <Text style={ds.emptySub}>Check your connection and try again.</Text>
+                  <Pressable accessibilityRole="button" onPress={() => void onRetry()}>
+                    <Text style={ds.markAllText}>Retry</Text>
+                  </Pressable>
+                </View>
               ) : items.length === 0 ? (
                 <View style={ds.emptyBox}>
                   <AppIcon name="bell" size={24} color={mutedInk} />
                   <Text style={ds.emptyTitle}>All caught up</Text>
                   <Text style={ds.emptySub}>
-                    Collection updates, schedule changes, and alerts will appear here.
+                    Collection updates, schedule changes, and announcements will appear here.
                   </Text>
                 </View>
               ) : (
@@ -392,17 +383,6 @@ export function NotificationsDrawer({
               )}
             </ScrollView>
 
-            {onViewAll && (
-              <View style={ds.footer}>
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={onViewAll}
-                  style={({ pressed }) => [ds.footerBtn, pressed && { opacity: 0.78 }]}
-                >
-                  <Text style={ds.footerBtnText}>View all alerts ›</Text>
-                </Pressable>
-              </View>
-            )}
           </SafeAreaView>
         </Animated.View>
       </View>

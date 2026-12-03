@@ -1,6 +1,13 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { isPinnedResidentLocation } from '@/shared/utils/residenceFilters';
-import { inviteAccount, provisionAccount, type Profile, type Role } from '../auth/auth.service';
+import { philippinesDateISO } from '@/shared/utils/philippinesTime';
+import {
+  createCollectorAccount,
+  provisionAccount,
+  type CreatedCollectorCredentials,
+  type Profile,
+  type Role,
+} from '../auth/auth.service';
 import type { Database } from '../database.types';
 
 type Client = SupabaseClient<Database>;
@@ -22,7 +29,7 @@ export async function fetchCollectors(client: Client): Promise<CollectorProfile[
     .select('id,full_name,phone_number,status,created_at')
     .eq('role', 'collector')
     .order('full_name', { ascending: true });
-  if (error) throw new Error('Could not load collectors.');
+  if (error) throw new Error(`Could not load collectors: ${error.message}`);
   return (data ?? []) as CollectorProfile[];
 }
 
@@ -33,9 +40,11 @@ export async function updateCollectorStatus(
   await provisionAccount(client, input.userId, 'collector', input.status);
 }
 
-export async function inviteCollectorByEmail(client: Client, email: string): Promise<void> {
-  const userId = await inviteAccount(client, email.trim());
-  await provisionAccount(client, userId, 'collector', 'active');
+export async function inviteCollectorByEmail(
+  client: Client,
+  input: { fullName: string; email: string; password?: string },
+): Promise<CreatedCollectorCredentials> {
+  return createCollectorAccount(client, input);
 }
 
 export async function demoteCollector(client: Client, userId: string): Promise<void> {
@@ -52,7 +61,7 @@ export async function fetchTrucks(client: Client): Promise<TruckRow[]> {
     .from('trucks')
     .select('*')
     .order('truck_number', { ascending: true });
-  if (error) throw new Error('Could not load trucks.');
+  if (error) throw new Error(`Could not load trucks: ${error.message}`);
   return data ?? [];
 }
 
@@ -273,7 +282,16 @@ export async function createSchedule(client: Client, input: ScheduleInput): Prom
     waste_type: 'Unspecified',
     created_by: input.created_by,
   }).select('id').single();
-  if (error || !data) throw new Error(error?.message ?? 'Could not create schedule. Check for duplicates.');
+  if (error?.code === '23505' || error?.message?.includes('schedules_one_scheduled_slot')) {
+    throw new Error('A schedule already exists for this route, date, and start time. Refresh the schedule list and choose another time.');
+  }
+  if (error || !data) throw new Error(error?.message ?? 'Could not create schedule.');
+
+  const { error: pushError } = await client.functions.invoke('deliver-resident-notifications', {
+    body: { scheduleId: data.id },
+  });
+  if (pushError) console.warn('Schedule saved, but resident push delivery could not be started:', pushError.message);
+
   return data.id;
 }
 
@@ -346,7 +364,8 @@ export async function fetchAssignments(client: Client): Promise<AssignmentFull[]
     client.from('profiles').select('id,full_name').eq('role', 'collector'),
     client.from('collection_trips').select('assignment_id,status'),
   ]);
-  if (assignRes.error) throw new Error('Could not load assignments.');
+  const queryError = assignRes.error || schedulesRes.error || routesRes.error || trucksRes.error || profilesRes.error || tripsRes.error;
+  if (queryError) throw new Error(`Could not load assignments: ${queryError.message}`);
   const schedMap = new Map((schedulesRes.data ?? []).map(s => [s.id, s]));
   const routeMap = new Map((routesRes.data ?? []).map(r => [r.id, r.route_name]));
   const truckMap = new Map((trucksRes.data ?? []).map(t => [t.id, t.truck_number]));
@@ -424,6 +443,10 @@ export type AdminScheduleRow = Tables['schedules']['Row'] & {
   areaName: string;
 };
 
+export type AdminPendingScheduleReport = AdminScheduleRow & {
+  collectorName: string | null;
+};
+
 export type AdminTruckLive = Tables['truck_locations']['Row'] & {
   truckNumber: string;
   plateNumber: string;
@@ -443,6 +466,7 @@ export type AdminCollectionLog = Tables['collection_logs']['Row'] & {
 
 export type AdminCompletedTripReport = {
   id: string;
+  scheduleId: string;
   started_at: string;
   ended_at: string | null;
   collectorName: string;
@@ -469,6 +493,7 @@ export type AdminOperations = {
   reports: AdminReportItem[];
   collectionLogs: AdminCollectionLog[];
   completedTrips: AdminCompletedTripReport[];
+  pendingSchedules: AdminPendingScheduleReport[];
 };
 
 export async function fetchDashboardTotals(client: Client): Promise<DashboardTotals> {
@@ -499,20 +524,24 @@ export async function fetchDashboardTotals(client: Client): Promise<DashboardTot
 export async function fetchAdminOperations(client: Client): Promise<AdminOperations> {
   const [schedulesRes, routesRes, areasRes, assignmentsRes, tripsRes, locationsRes, trucksRes, profilesRes, residencesRes, reportsRes, collectionLogsRes] =
     await Promise.all([
-      client.from('schedules').select('*').order('collection_date', { ascending: true }).limit(20),
+      client.from('schedules').select('*').order('collection_date', { ascending: true }),
       client.from('routes').select('*').order('route_name', { ascending: true }),
       client.from('areas').select('*').order('name', { ascending: true }),
-      client.from('assignments').select('id,schedule_id'),
-      client.from('collection_trips').select('*').order('started_at', { ascending: false }).limit(30),
+      client.from('assignments').select('id,schedule_id,collector_id'),
+      client.from('collection_trips').select('*').order('started_at', { ascending: false }),
       client.from('truck_locations').select('*').order('updated_at', { ascending: false }),
       client.from('trucks').select('*'),
       client.from('profiles').select('*').order('created_at', { ascending: false }),
       client.from('residences').select('*').order('created_at', { ascending: false }),
       client.from('reports').select('*').order('created_at', { ascending: false }).limit(30),
-      client.from('collection_logs').select('*').order('collected_at', { ascending: false }).limit(50),
+      client.from('collection_logs').select('*').order('collected_at', { ascending: false }),
     ]);
 
-  if (profilesRes.error || schedulesRes.error || reportsRes.error || collectionLogsRes.error) {
+  if (
+    schedulesRes.error || routesRes.error || areasRes.error || assignmentsRes.error ||
+    tripsRes.error || locationsRes.error || trucksRes.error || profilesRes.error ||
+    residencesRes.error || reportsRes.error || collectionLogsRes.error
+  ) {
     throw new Error('Admin operational data unavailable');
   }
 
@@ -524,8 +553,7 @@ export async function fetchAdminOperations(client: Client): Promise<AdminOperati
   const profileMap = new Map(profiles.map(p => [p.id, p]));
 
   const trips = tripsRes.data ?? [];
-  const todayIso = new Date().toISOString().slice(0, 10);
-  const todaysTrips = trips.filter(t => t.started_at.slice(0, 10) === todayIso);
+  const todayIso = philippinesDateISO();
   const schedulesRaw = schedulesRes.data ?? [];
   const loadedScheduleIds = new Set(schedulesRaw.map(schedule => schedule.id));
   const tripScheduleIds = [...new Set(trips
@@ -538,10 +566,23 @@ export async function fetchAdminOperations(client: Client): Promise<AdminOperati
   if (archivedSchedulesRes.error) throw new Error('Completed collection reports unavailable');
   const scheduleMap = new Map([...schedulesRaw, ...(archivedSchedulesRes.data ?? [])].map(schedule => [schedule.id, schedule]));
   const todaysSchedules = schedulesRaw.filter(s => s.collection_date === todayIso);
-
-  const completed = todaysTrips.filter(t => t.status === 'completed').length;
-  const inProgress = todaysTrips.filter(t => t.status === 'active' || t.status === 'paused').length;
-  const pending = Math.max(0, todaysSchedules.filter(s => s.status === 'scheduled').length - completed - inProgress);
+  const completedScheduleIds = new Set(trips
+    .filter(trip => trip.status === 'completed')
+    .map(trip => assignmentMap.get(trip.assignment_id)?.schedule_id)
+    .filter((id): id is string => Boolean(id)));
+  const inProgressScheduleIds = new Set(trips
+    .filter(trip => trip.status === 'active' || trip.status === 'paused')
+    .map(trip => assignmentMap.get(trip.assignment_id)?.schedule_id)
+    .filter((id): id is string => Boolean(id)));
+  const completed = todaysSchedules.filter(schedule =>
+    schedule.status === 'completed' || completedScheduleIds.has(schedule.id),
+  ).length;
+  const inProgress = todaysSchedules.filter(schedule =>
+    schedule.status === 'scheduled' && inProgressScheduleIds.has(schedule.id),
+  ).length;
+  const pending = todaysSchedules.filter(schedule =>
+    schedule.status === 'scheduled' && !completedScheduleIds.has(schedule.id) && !inProgressScheduleIds.has(schedule.id),
+  ).length;
 
   const schedules: AdminScheduleRow[] = schedulesRaw.map(item => {
     const route = routeMap.get(item.route_id);
@@ -619,6 +660,7 @@ export async function fetchAdminOperations(client: Client): Promise<AdminOperati
     const outcomes = outcomesByTrip.get(trip.id) ?? { collected: 0, missed: 0, skipped: 0 };
     return {
       id: trip.id,
+      scheduleId: assignment?.schedule_id ?? '',
       started_at: trip.started_at,
       ended_at: trip.ended_at,
       collectorName: profileMap.get(trip.collector_id)?.full_name || 'Collector',
@@ -628,6 +670,23 @@ export async function fetchAdminOperations(client: Client): Promise<AdminOperati
       collectedCount: outcomes.collected,
       missedCount: outcomes.missed,
       skippedCount: outcomes.skipped,
+    };
+  });
+
+  const tripStatusBySchedule = new Map<string, Database['public']['Enums']['trip_status']>();
+  for (const trip of trips) {
+    const scheduleId = assignmentMap.get(trip.assignment_id)?.schedule_id;
+    if (scheduleId) tripStatusBySchedule.set(scheduleId, trip.status);
+  }
+  const pendingSchedules: AdminPendingScheduleReport[] = schedules.filter(schedule =>
+    schedule.status === 'scheduled' && !['active', 'paused', 'completed'].includes(tripStatusBySchedule.get(schedule.id) ?? ''),
+  ).map(schedule => {
+    const assignment = (assignmentsRes.data ?? []).find(item => item.schedule_id === schedule.id);
+    return {
+      ...schedule,
+      routeName: routeMap.get(schedule.route_id)?.route_name ?? 'Collection Route',
+      areaName: areaMap.get(routeMap.get(schedule.route_id)?.area_id ?? '') ?? 'Service Area',
+      collectorName: assignment ? profileMap.get(assignment.collector_id)?.full_name ?? 'Collector' : null,
     };
   });
 
@@ -641,6 +700,7 @@ export async function fetchAdminOperations(client: Client): Promise<AdminOperati
     reports,
     collectionLogs,
     completedTrips,
+    pendingSchedules,
   };
 }
 
@@ -725,10 +785,8 @@ export async function syncAreasAndRoutesFromResidences(
     client.from('residences').select('id,resident_id,area_id,address,region,city,barangay,latitude,longitude'),
   ]);
 
-  if (areasRes.error || routesRes.error || residencesRes.error) {
-    console.warn('Auto-sync skipped due to query error:', areasRes.error || routesRes.error || residencesRes.error);
-    return { areasCreated: 0, routesCreated: 0 };
-  }
+  const readError = areasRes.error || routesRes.error || residencesRes.error;
+  if (readError) throw new Error(`Could not read registered locations for area sync: ${readError.message}`);
 
   let areas = areasRes.data ?? [];
   const routes = routesRes.data ?? [];
@@ -782,7 +840,7 @@ export async function syncAreasAndRoutesFromResidences(
           province: group.region || null,
           boundary: buildAutoAreaBoundary(group.points),
         }).eq('id', existing.id);
-        if (error) console.warn('Auto-update area failed:', error.message);
+        if (error) throw new Error(`Could not update a registered service area: ${error.message}`);
         else areasUpdated += 1;
       }
       continue;
@@ -798,7 +856,7 @@ export async function syncAreasAndRoutesFromResidences(
       is_active: true,
     });
     if (error) {
-      console.warn('Auto-create area failed:', error.message);
+      throw new Error(`Could not create a service area from a registered residence: ${error.message}`);
     } else {
       areasCreated += 1;
     }

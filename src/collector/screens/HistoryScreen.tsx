@@ -6,6 +6,7 @@ import { PageHeading } from '@/shared/components/PageHeading';
 import { StatusBadge } from '@/shared/components/StatusBadge';
 import { SummaryRow } from '@/shared/components/SummaryRow';
 import { styles as base } from '@/shared/styles/portal.styles';
+import { formatPhilippinesDateTime, formatPhilippinesTime } from '@/shared/utils/philippinesTime';
 import { useCollectorData } from '../data/useCollectorData';
 import { styles as c } from '../styles/collector.styles';
 
@@ -55,13 +56,13 @@ export default function CollectorHistoryScreen() {
             pastTrips.map((trip, index) => (
               <View key={trip.id} style={[base.listItem, index === pastTrips.length - 1 && base.lineLast]}>
                 <View style={base.spread}>
-                  <Text style={base.itemTitle}>{new Date(trip.started_at).toLocaleDateString()}</Text>
+                  <Text style={base.itemTitle}>{formatPhilippinesDateTime(trip.started_at)}</Text>
                   <StatusBadge status={trip.status} />
                 </View>
-                <SummaryRow label="Started" value={new Date(trip.started_at).toLocaleTimeString()} />
+                <SummaryRow label="Started" value={formatPhilippinesTime(trip.started_at)} />
                 <SummaryRow
                   label="Ended"
-                  value={trip.ended_at ? new Date(trip.ended_at).toLocaleTimeString() : '—'}
+                  value={trip.ended_at ? formatPhilippinesTime(trip.ended_at) : '—'}
                   last
                 />
               </View>

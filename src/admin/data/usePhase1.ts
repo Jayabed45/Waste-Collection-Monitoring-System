@@ -140,10 +140,11 @@ export function usePhase1(scope: LoadTarget = 'all') {
   }, [load]);
 
   // ── Collector actions ────────────────────────────────────────────────────
-  async function inviteCollector(email: string) {
+  async function inviteCollector(input: { fullName: string; email: string; password?: string }) {
     if (!supabase) throw new Error('No connection.');
-    await inviteCollectorByEmail(supabase, email);
+    const credentials = await inviteCollectorByEmail(supabase, input);
     await load('collectors');
+    return credentials;
   }
 
   async function setCollectorStatus(

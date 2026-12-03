@@ -9,7 +9,6 @@ export default function ResidentLayout() {
       subtitle="Resident Portal"
       tabs={residentTabs}
       showLogout={false}
-      alertsHref="/resident/alerts"
     />
   </>;
 }

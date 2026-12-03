@@ -10,25 +10,43 @@ import { CollectionStatusChart } from '../components/CollectionStatusChart';
 import { PageHeading } from '../components/PageHeading';
 import { TrackingPreview } from '../components/TrackingPreview';
 import { useAdminOperations } from '../data/useAdminOperations';
-import { useDashboardTotals } from '../data/useDashboardTotals';
 import { adminTabs } from '../navigation/adminTabs';
 import { styles as s } from '../styles/admin.styles';
 
 const metrics = [
-  { name: 'Today’s Collections', icon: 'Collections', key: 'today' },
+  { name: 'Pending Collections', icon: 'clipboard', key: 'pending' },
+  { name: 'Completed Collections', icon: 'Collections', key: 'completed' },
+  { name: 'Missed / Skipped', icon: 'Reports', key: 'missedSkipped' },
   { name: 'Total Residents', icon: 'Residents', key: 'residents' },
-  { name: 'Total Routes', icon: 'Routes', key: 'routes' },
-  { name: 'Active Collections', icon: 'clipboard', key: 'active' },
 ] as const;
 
 export default function DashboardScreen() {
-  const { totals, failed } = useDashboardTotals();
-  const { todayProgress, liveTrucks, schedules, residences } = useAdminOperations();
+  const {
+    todayProgress,
+    collectionLogs,
+    completedTrips,
+    pendingSchedules,
+    liveTrucks,
+    schedules,
+    residences,
+    profiles,
+    loading,
+    failed,
+  } = useAdminOperations();
   const { section } = useLocalSearchParams<{ section?: string }>();
   const legacyTab = adminTabs.find(tab => tab.label === section);
   if (legacyTab && legacyTab.label !== 'Dashboard') return <Redirect href={legacyTab.href} />;
 
   const upcoming = schedules.filter(item => item.status === 'scheduled').slice(0, 4);
+  const missedSkipped = collectionLogs.filter(log =>
+    log.status === 'missed' || log.status === 'skipped',
+  ).length;
+  const reportTotals = {
+    pending: pendingSchedules.length,
+    completed: completedTrips.length,
+    missedSkipped,
+    residents: profiles.filter(profile => profile.role === 'resident').length,
+  };
   const pinnedResidences = residences.filter(isPinnedResidentLocation);
   const routePath = buildTrackingRoutePath(liveTrucks, pinnedResidences);
   const trackingMarkers = [
@@ -68,12 +86,18 @@ export default function DashboardScreen() {
             </View>
             <View style={s.metricBody}>
               <Text style={s.metricLabel}>{item.name}</Text>
-              <Text style={s.metricValue}>{totals?.[item.key].toLocaleString() ?? '—'}</Text>
+              <Text style={s.metricValue}>
+                {loading || failed
+                  ? '—'
+                  : item.key === 'residents'
+                  ? reportTotals.residents.toLocaleString()
+                  : reportTotals[item.key].toLocaleString()}
+              </Text>
             </View>
           </View>
         ))}
       </View>
-      {failed && <Text style={s.muted}>Dashboard totals could not be loaded.</Text>}
+      {failed && <Text style={s.muted}>Dashboard collection data could not be loaded. Check the admin database connection and read permissions.</Text>}
       <Card
         title="Collection Status (Today)"
         action="See details"

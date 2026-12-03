@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { router } from 'expo-router';
-import { Alert, Pressable, Text } from 'react-native';
+import { Pressable, Text, View } from 'react-native';
 
 import { FormModal } from '@/admin/components/FormModal';
 import { ResidenceLocationForm } from '../components/ResidenceLocationForm';
@@ -14,6 +14,7 @@ import { useResidentData } from '../data/useResidentData';
 export default function ResidentProfileScreen() {
   const { residence, area, areas, loading, failed, reload, saveResidence, removeResidence } = useResidentData();
   const [editingLocation, setEditingLocation] = useState(false);
+  const [confirmingRemoval, setConfirmingRemoval] = useState(false);
   const [locationFeedback, setLocationFeedback] = useState<{ text: string; isError: boolean } | null>(null);
   const [removing, setRemoving] = useState(false);
 
@@ -23,28 +24,22 @@ export default function ResidentProfileScreen() {
   }
 
   function confirmRemove() {
-    Alert.alert(
-      'Remove registered location',
-      'This will delete your pickup point. You will need to register again to receive collection services.',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Remove', style: 'destructive',
-          onPress: async () => {
-            setRemoving(true);
-            setLocationFeedback(null);
-            try {
-              await removeResidence();
-              setLocationFeedback({ text: 'Registered location removed.', isError: false });
-            } catch (e) {
-              setLocationFeedback({ text: e instanceof Error ? e.message : 'Could not remove location.', isError: true });
-            } finally {
-              setRemoving(false);
-            }
-          },
-        },
-      ],
-    );
+    setLocationFeedback(null);
+    setConfirmingRemoval(true);
+  }
+
+  async function removeLocation() {
+    setRemoving(true);
+    setLocationFeedback(null);
+    try {
+      await removeResidence();
+      setLocationFeedback({ text: 'Registered location removed.', isError: false });
+    } catch (e) {
+      setLocationFeedback({ text: e instanceof Error ? e.message : 'Could not remove location.', isError: true });
+    } finally {
+      setRemoving(false);
+      setConfirmingRemoval(false);
+    }
   }
 
   return (
@@ -69,9 +64,10 @@ export default function ResidentProfileScreen() {
               />
               <Pressable
                 accessibilityRole="button"
+                accessibilityLabel="Remove registered location"
                 disabled={removing}
                 onPress={confirmRemove}
-                style={[s.logoutError, { marginTop: 10, borderRadius: 8, alignItems: 'center' }]}
+                style={[s.logoutError, { marginTop: 10, borderRadius: 8, alignItems: 'center', justifyContent: 'center', minHeight: 44 }]}
               >
                 <Text style={{ color: '#853825', fontWeight: '600', fontSize: 14 }}>
                   {removing ? 'Removing...' : 'Remove registered location'}
@@ -87,6 +83,34 @@ export default function ResidentProfileScreen() {
           </Text>
         ) : null}
       </Card>
+
+      <FormModal
+        visible={confirmingRemoval}
+        title="Remove registered location?"
+        onClose={() => { if (!removing) setConfirmingRemoval(false); }}
+      >
+        <Text style={s.muted}>
+          This removes your current pickup point. Submitted collection history will be kept.
+        </Text>
+        <View style={[s.row, { justifyContent: 'flex-end', marginTop: 8 }]}>
+          <Pressable
+            accessibilityRole="button"
+            disabled={removing}
+            onPress={() => setConfirmingRemoval(false)}
+            style={s.secondaryButton}
+          >
+            <Text style={s.secondaryButtonText}>Cancel</Text>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            disabled={removing}
+            onPress={() => void removeLocation()}
+            style={[s.primaryButton, { backgroundColor: '#853825' }]}
+          >
+            <Text style={s.primaryButtonText}>{removing ? 'Removing...' : 'Remove location'}</Text>
+          </Pressable>
+        </View>
+      </FormModal>
 
       <FormModal visible={editingLocation} title={residence ? 'Edit pickup location' : 'Register pickup location'}
         onClose={() => setEditingLocation(false)}>

@@ -9,6 +9,7 @@ import { PageHeading } from '@/shared/components/PageHeading';
 import { StatusBadge } from '@/shared/components/StatusBadge';
 import { SummaryRow } from '@/shared/components/SummaryRow';
 import { useNotifications } from '@/shared/data/useNotifications';
+import { formatPhilippinesWallTime, philippinesDateISO } from '@/shared/utils/philippinesTime';
 import { green, styles as s } from '@/shared/styles/portal.styles';
 import { distanceFromHomeKm, estimateArrivalMinutes, formatDistance, nearestTruckLocation, useResidentData } from '../data/useResidentData';
 
@@ -24,7 +25,9 @@ export default function ResidentHomeScreen() {
     useResidentData();
   const { items: notifications, unreadCount } = useNotifications();
 
-  const nextPickup = schedules.find(item => item.status === 'scheduled') ?? schedules[0] ?? null;
+  const nextPickup = schedules.find(item =>
+    item.status === 'scheduled' && item.isAssigned && item.collection_date >= philippinesDateISO(),
+  ) ?? null;
   const latestTruck = nearestTruckLocation(residence, truckLocations);
   const distanceKm = latestTruck ? distanceFromHomeKm(residence, latestTruck) : null;
   const arrivalMinutes = latestTruck ? estimateArrivalMinutes(distanceKm, latestTruck.speed) : null;
@@ -47,9 +50,10 @@ export default function ResidentHomeScreen() {
             <SummaryRow label="Date" value={nextPickup.collection_date} />
             <SummaryRow
               label="Time window"
-              value={`${nextPickup.start_time.slice(0, 5)} – ${nextPickup.end_time.slice(0, 5)}`}
+              value={`${formatPhilippinesWallTime(nextPickup.start_time)}–${formatPhilippinesWallTime(nextPickup.end_time)} PHT`}
             />
             <SummaryRow label="Route" value={nextPickup.routeName} />
+            <SummaryRow label="Assigned collector" value={nextPickup.collectorName ?? 'Name unavailable'} />
             <View style={[s.line, s.lineLast]}>
               <Text style={s.label}>Status</Text>
               <StatusBadge status={nextPickup.status} />
@@ -119,8 +123,6 @@ export default function ResidentHomeScreen() {
 
       <Card
         title={`Recent Notifications${unreadCount > 0 ? ` (${unreadCount})` : ''}`}
-        action="All alerts"
-        onPress={() => router.replace('/resident/alerts')}
       >
         {recentAlerts.length === 0 ? (
           <Text style={s.muted}>No recent notifications.</Text>

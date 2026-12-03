@@ -172,6 +172,7 @@ export type Database = {
         Row: {
           id: string;
           user_id: string;
+          schedule_id: string | null;
           trip_id: string | null;
           title: string;
           message: string;
@@ -184,6 +185,7 @@ export type Database = {
         Insert: {
           id?: string;
           user_id: string;
+          schedule_id?: string | null;
           trip_id?: string | null;
           title: string;
           message: string;
@@ -196,6 +198,7 @@ export type Database = {
         Update: {
           id?: string;
           user_id?: string;
+          schedule_id?: string | null;
           trip_id?: string | null;
           title?: string;
           message?: string;
@@ -206,6 +209,7 @@ export type Database = {
           created_at?: string;
         };
         Relationships: [
+          { foreignKeyName: "notifications_schedule_id_fkey"; columns: ["schedule_id"]; referencedRelation: "schedules"; referencedColumns: ["id"] },
           { foreignKeyName: "notifications_trip_id_fkey"; columns: ["trip_id"]; referencedRelation: "collection_trips"; referencedColumns: ["id"] },
           { foreignKeyName: "notifications_user_id_fkey"; columns: ["user_id"]; referencedRelation: "profiles"; referencedColumns: ["id"] },
         ];
@@ -518,6 +522,10 @@ export type Database = {
       };
       collector_itinerary: { Args: { target_route: string }; Returns: { path: {coordinates: [number, number][]} | null; stop_ids: string[] }[] };
       dashboard_totals: { Args: Record<never, never>; Returns: { today: number; residents: number; routes: number; active: number }[] };
+      resident_schedule_collectors: {
+        Args: Record<never, never>;
+        Returns: { schedule_id: string; collector_names: string[] }[];
+      };
       set_account_access: {
         Args: { target_id: string; requested_role: Database['public']['Enums']['user_role']; requested_status: Database['public']['Enums']['account_status'] };
         Returns: undefined;

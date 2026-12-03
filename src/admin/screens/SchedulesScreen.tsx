@@ -1,6 +1,6 @@
 import { Link, router, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
-import { Pressable, Text, View } from 'react-native';
+import { Modal, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import type { Database } from '@/backend/database.types';
 import type { AdminScheduleRow } from '@/backend/services/admin.service';
@@ -12,17 +12,34 @@ import { PageHeading } from '../components/PageHeading';
 import { useAdminOperations } from '../data/useAdminOperations';
 import { usePhase1 } from '../data/usePhase1';
 import { styles as s } from '../styles/admin.styles';
+import { formatPhilippinesWallTime, philippinesDateISO } from '@/shared/utils/philippinesTime';
 
 type ScheduleStatus = Database['public']['Enums']['schedule_status'];
-const TIME_SLOTS = ['05:00', '06:00', '07:00', '08:00', '09:00', '10:00', '12:00', '13:00', '14:00', '15:00', '16:00', '17:00', '18:00'];
+const TIME_SLOTS = Array.from({ length: 24 }, (_, hour) => `${String(hour).padStart(2, '0')}:00`);
 const SCHEDULE_STATUSES: ScheduleStatus[] = ['scheduled', 'completed', 'cancelled'];
+const timePickerStyles = StyleSheet.create({
+  field: { minHeight: 48, borderWidth: 1, borderColor: '#cbd5ce', borderRadius: 10, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', backgroundColor: '#fff' },
+  value: { color: '#203329', fontSize: 15, fontWeight: '600' },
+  overlay: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: 20, backgroundColor: 'rgba(16, 37, 26, 0.48)' },
+  sheet: { width: '100%', maxWidth: 420, padding: 18, gap: 14, borderRadius: 16, backgroundColor: '#fff' },
+  sheetTitle: { color: '#203329', fontSize: 18, fontWeight: '700' },
+  inputLabel: { color: '#52645a', fontSize: 12, fontWeight: '700' },
+  input: { minHeight: 48, borderWidth: 1, borderColor: '#cbd5ce', borderRadius: 9, paddingHorizontal: 12, color: '#203329', fontSize: 16, backgroundColor: '#fff' },
+});
+
+function parsePhilippinesWallTime(value: string): string | null {
+  const match = value.trim().match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/i);
+  if (!match) return null;
+  const hour = Number(match[1]);
+  const minute = Number(match[2]);
+  if (hour < 1 || hour > 12 || minute < 0 || minute > 59) return null;
+  const period = match[3].toUpperCase();
+  const hour24 = period === 'AM' ? hour % 12 : (hour % 12) + 12;
+  return `${String(hour24).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
+}
 
 function todayIso(): string {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  const d = String(now.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
+  return philippinesDateISO();
 }
 
 export default function SchedulesScreen() {
@@ -58,6 +75,8 @@ export default function SchedulesScreen() {
   });
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState('');
+  const [openTimePicker, setOpenTimePicker] = useState<'start' | 'end' | null>(null);
+  const [pickerTimeText, setPickerTimeText] = useState('6:00 AM');
 
   function openCreate() {
     setEditingId(null);
@@ -94,7 +113,7 @@ export default function SchedulesScreen() {
 
   function pickStartTime(slot: string) {
     setForm(f => {
-      const nextEnd = f.end_time > slot ? f.end_time : (TIME_SLOTS.find(t => t > slot) ?? '18:00');
+      const nextEnd = f.end_time > slot ? f.end_time : (TIME_SLOTS.find(t => t > slot) ?? '23:00');
       return { ...f, start_time: slot, end_time: nextEnd };
     });
   }
@@ -102,16 +121,43 @@ export default function SchedulesScreen() {
   async function handleSubmit() {
     setFormError('');
     setFeedback('');
+    if (loading || failed) {
+      setFormError('Schedule records are unavailable. Refresh the list before creating a schedule.');
+      return;
+    }
     const routeIds = areaSelectionMode
-      ? routes.filter(route => route.is_active && selectedAreaIds.includes(route.area_id)).map(route => route.id)
+      ? availableRoutes.filter(route => selectedAreaIds.includes(route.area_id)).map(route => route.id)
       : [form.route_id].filter(Boolean);
     if (routeIds.length === 0) {
       setFormError(areaSelectionMode ? 'Select at least one area with an active route.' : 'Select a route.');
       return;
     }
     if (!form.collection_date) { setFormError('Select a collection date on the calendar.'); return; }
+    const blockedRouteId = routeIds.find(routeId => {
+      const route = routes.find(item => item.id === routeId);
+      return route && scheduledAreaIds.has(route.area_id);
+    });
+    if (blockedRouteId) {
+      const route = routes.find(item => item.id === blockedRouteId);
+      const area = areas.find(item => item.id === route?.area_id);
+      setFormError(`${area?.name ?? 'This area'} already has a schedule on ${form.collection_date}. Choose another date.`);
+      return;
+    }
     if (!form.start_time || !form.end_time || form.end_time <= form.start_time) {
       setFormError('End time must be after start time.');
+      return;
+    }
+    const duplicate = schedules.find(schedule =>
+      schedule.id !== editingId &&
+      routeIds.includes(schedule.route_id) &&
+      schedule.collection_date === form.collection_date &&
+      schedule.start_time.slice(0, 5) === form.start_time &&
+      schedule.status === 'scheduled',
+    );
+    if (duplicate) {
+      setFormError(
+        `${duplicate.routeName} already has a ${formatPhilippinesWallTime(duplicate.start_time)} schedule on ${duplicate.collection_date}. Choose a different time or edit the existing schedule.`,
+      );
       return;
     }
     setSubmitting(true);
@@ -156,9 +202,40 @@ export default function SchedulesScreen() {
     }
   }
 
+  const scheduledAreaIds = new Set(schedules
+    .filter(schedule => schedule.collection_date === form.collection_date && schedule.status !== 'cancelled' && schedule.id !== editingId)
+    .map(schedule => routes.find(route => route.id === schedule.route_id)?.area_id)
+    .filter((areaId): areaId is string => Boolean(areaId)));
   const activeRoutes = routes.filter(r => r.is_active || r.id === form.route_id);
-  const activeAreas = areas.filter(area => area.is_active);
-  const validEndTimes = TIME_SLOTS.filter(t => t > form.start_time);
+  const availableRoutes = activeRoutes.filter(route =>
+    !scheduledAreaIds.has(route.area_id) || (editingId !== null && route.id === form.route_id),
+  );
+  const availableAreas = areas.filter(area => area.is_active && !scheduledAreaIds.has(area.id));
+  function openTimeSelection(kind: 'start' | 'end') {
+    const value = kind === 'start' ? form.start_time : form.end_time;
+    setPickerTimeText(formatPhilippinesWallTime(value));
+    setOpenTimePicker(kind);
+  }
+
+  function confirmTimeSelection() {
+    const value = parsePhilippinesWallTime(pickerTimeText);
+    if (!value) {
+      setFormError('Enter a time like 1:11 AM or 1:11 PM.');
+      return;
+    }
+    if (openTimePicker === 'start' && value >= '23:00') {
+      setFormError('Start time must leave time for an end time on the same day.');
+      return;
+    }
+    if (openTimePicker === 'start') pickStartTime(value);
+    else if (openTimePicker === 'end' && value > form.start_time) setForm(f => ({ ...f, end_time: value }));
+    else if (openTimePicker === 'end') {
+      setFormError('End time must be after the start time.');
+      return;
+    }
+    setOpenTimePicker(null);
+    setFormError('');
+  }
   const visibleSchedules = schedules.filter(item => item.status !== 'completed');
 
   return (
@@ -187,7 +264,7 @@ export default function SchedulesScreen() {
                   <View style={{ flex: 1, gap: 2 }}>
                     <Text style={s.itemTitle}>{item.routeName} · {item.areaName}</Text>
                     <Text style={s.muted}>
-                      {item.collection_date} · {item.start_time.slice(0, 5)}–{item.end_time.slice(0, 5)}
+                      {item.collection_date} · {formatPhilippinesWallTime(item.start_time)}–{formatPhilippinesWallTime(item.end_time)} PHT
                     </Text>
                   </View>
                   <StatusBadge status={item.status} />
@@ -216,11 +293,15 @@ export default function SchedulesScreen() {
           <>
             <Text style={s.fieldLabel}>Select service areas</Text>
             <Text style={s.muted}>Choose one or more areas. A schedule will be created for each selected area.</Text>
-            {activeAreas.length === 0 ? (
-              <Text style={s.muted}>No active service areas available.</Text>
+            {availableAreas.length === 0 ? (
+              <Text style={s.muted}>
+                {areas.some(area => area.is_active)
+                  ? `All active service areas already have a schedule on ${form.collection_date}.`
+                  : 'No active service areas available.'}
+              </Text>
             ) : (
               <View style={s.chipRow}>
-                {activeAreas.map(area => {
+                {availableAreas.map(area => {
                   const areaRoutes = routes.filter(route => route.is_active && route.area_id === area.id);
                   const selected = selectedAreaIds.includes(area.id);
                   return (
@@ -245,11 +326,11 @@ export default function SchedulesScreen() {
           </>
         ) : <>
           <Text style={s.fieldLabel}>Route</Text>
-          {activeRoutes.length === 0 ? (
+          {availableRoutes.length === 0 ? (
             <Text style={s.muted}>No active routes — create a route first.</Text>
           ) : (
           <View style={s.chipRow}>
-            {activeRoutes.map(r => (
+            {availableRoutes.map(r => (
               <Pressable
                 key={r.id}
                 accessibilityRole="radio"
@@ -266,36 +347,83 @@ export default function SchedulesScreen() {
         <Text style={s.fieldLabel}>Collection Date ({form.collection_date})</Text>
         <CalendarPicker
           value={form.collection_date}
-          onChange={iso => setForm(f => ({ ...f, collection_date: iso }))}
+          onChange={iso => {
+            setForm(f => ({ ...f, collection_date: iso }));
+            setSelectedAreaIds([]);
+          }}
         />
 
-        <Text style={s.fieldLabel}>Start Time ({form.start_time})</Text>
-        <View style={s.chipRow}>
-          {TIME_SLOTS.slice(0, -1).map(slot => (
-            <Pressable
-              key={`start-${slot}`}
-              accessibilityRole="radio"
-              onPress={() => pickStartTime(slot)}
-              style={[s.chip, form.start_time === slot && s.chipSelected]}
-            >
-              <Text style={[s.chipText, form.start_time === slot && s.chipTextSelected]}>{slot}</Text>
-            </Pressable>
-          ))}
-        </View>
+        <Text style={s.fieldLabel}>Start Time ({formatPhilippinesWallTime(form.start_time)} PHT)</Text>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`Start time ${formatPhilippinesWallTime(form.start_time)} PHT`}
+          onPress={() => openTimeSelection('start')}
+          style={timePickerStyles.field}
+        >
+          <Text style={timePickerStyles.value}>{formatPhilippinesWallTime(form.start_time)} PHT</Text>
+          <Text style={s.muted}>Choose</Text>
+        </Pressable>
+        <Modal visible={openTimePicker === 'start'} transparent animationType="fade" onRequestClose={() => setOpenTimePicker(null)}>
+          <View style={timePickerStyles.overlay}>
+            <View style={timePickerStyles.sheet}>
+              <Text style={timePickerStyles.sheetTitle}>Choose start time</Text>
+              <Text style={s.muted}>Philippine time (PHT)</Text>
+              <Text style={timePickerStyles.inputLabel}>TIME (example: 1:11 AM)</Text>
+              <TextInput
+                accessibilityLabel="Start time in Philippine time"
+                autoCapitalize="characters"
+                onChangeText={setPickerTimeText}
+                placeholder="1:11 AM"
+                style={timePickerStyles.input}
+                value={pickerTimeText}
+              />
+              <View style={s.chipRow}>
+                <Pressable accessibilityRole="button" onPress={() => setOpenTimePicker(null)} style={s.secondaryButton}>
+                  <Text style={s.secondaryButtonText}>Cancel</Text>
+                </Pressable>
+                <Pressable accessibilityRole="button" onPress={confirmTimeSelection} style={s.primaryButton}>
+                  <Text style={s.primaryButtonText}>Set Time</Text>
+                </Pressable>
+              </View>
+            </View>
+          </View>
+        </Modal>
 
-        <Text style={s.fieldLabel}>End Time ({form.end_time})</Text>
-        <View style={s.chipRow}>
-          {validEndTimes.map(slot => (
-            <Pressable
-              key={`end-${slot}`}
-              accessibilityRole="radio"
-              onPress={() => setForm(f => ({ ...f, end_time: slot }))}
-              style={[s.chip, form.end_time === slot && s.chipSelected]}
-            >
-              <Text style={[s.chipText, form.end_time === slot && s.chipTextSelected]}>{slot}</Text>
-            </Pressable>
-          ))}
-        </View>
+        <Text style={s.fieldLabel}>End Time ({formatPhilippinesWallTime(form.end_time)} PHT)</Text>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`End time ${formatPhilippinesWallTime(form.end_time)} PHT`}
+          onPress={() => openTimeSelection('end')}
+          style={timePickerStyles.field}
+        >
+          <Text style={timePickerStyles.value}>{formatPhilippinesWallTime(form.end_time)} PHT</Text>
+          <Text style={s.muted}>Choose</Text>
+        </Pressable>
+        <Modal visible={openTimePicker === 'end'} transparent animationType="fade" onRequestClose={() => setOpenTimePicker(null)}>
+          <View style={timePickerStyles.overlay}>
+            <View style={timePickerStyles.sheet}>
+              <Text style={timePickerStyles.sheetTitle}>Choose end time</Text>
+              <Text style={s.muted}>Philippine time (PHT)</Text>
+              <Text style={timePickerStyles.inputLabel}>TIME (example: 1:11 PM)</Text>
+              <TextInput
+                accessibilityLabel="End time in Philippine time"
+                autoCapitalize="characters"
+                onChangeText={setPickerTimeText}
+                placeholder="1:11 PM"
+                style={timePickerStyles.input}
+                value={pickerTimeText}
+              />
+              <View style={s.chipRow}>
+                <Pressable accessibilityRole="button" onPress={() => setOpenTimePicker(null)} style={s.secondaryButton}>
+                  <Text style={s.secondaryButtonText}>Cancel</Text>
+                </Pressable>
+                <Pressable accessibilityRole="button" onPress={confirmTimeSelection} style={s.primaryButton}>
+                  <Text style={s.primaryButtonText}>Set Time</Text>
+                </Pressable>
+              </View>
+            </View>
+          </View>
+        </Modal>
 
         {editingId && (
           <>

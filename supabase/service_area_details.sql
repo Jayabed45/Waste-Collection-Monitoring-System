@@ -10,7 +10,8 @@ create unique index if not exists areas_place_name_idx on public.areas
 -- PostgREST computed field. Row visibility follows the areas select policy.
 create or replace function public.area_outline(public.areas) returns jsonb
 language sql stable security invoker set search_path = '' as $$
-  select extensions.st_asgeojson($1.boundary, 15)::jsonb
+  select coalesce(extensions.st_asgeojson($1.boundary, 15)::jsonb,
+                  '{"type":"MultiPolygon","coordinates":[]}'::jsonb)
 $$;
 grant execute on function public.area_outline(public.areas) to authenticated;
 commit;

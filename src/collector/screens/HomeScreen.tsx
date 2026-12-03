@@ -5,17 +5,16 @@ import { useAuthSession } from '@/features/auth/AuthSession';
 import { AppIcon } from '@/shared/components/AppIcon';
 import { Card } from '@/shared/components/Card';
 import { StatusBadge } from '@/shared/components/StatusBadge';
-import { useNotifications } from '@/shared/data/useNotifications';
 import { green, styles as base } from '@/shared/styles/portal.styles';
 import { useCollectorData } from '../data/useCollectorData';
 import { styles as c } from '../styles/collector.styles';
+import { philippinesDateISO } from '@/shared/utils/philippinesTime';
 
 export default function CollectorHomeScreen() {
   const { profile } = useAuthSession();
   const { assignments, trips, logs, primaryTruck, activeTrip, loading, failed } = useCollectorData();
-  const { unreadCount } = useNotifications();
 
-  const todayIso = new Date().toISOString().slice(0, 10);
+  const todayIso = philippinesDateISO();
   const todaysQueue = assignments.filter(item => item.schedule?.collection_date === todayIso);
   const queue = todaysQueue.length > 0 ? todaysQueue : assignments;
 
@@ -234,17 +233,6 @@ export default function CollectorHomeScreen() {
           <AppIcon name="Reports" size={18} color={green} />
           <Text style={base.label}>Report Truck Breakdown / Road Blockage</Text>
           <Text style={base.link}>Report ›</Text>
-        </Pressable>
-        <Pressable
-          accessibilityRole="button"
-          onPress={() => router.push('/collector/alerts')}
-          style={({ pressed }) => [base.line, base.lineLast, pressed && base.buttonPressed]}
-        >
-          <AppIcon name="bell" size={18} color={green} />
-          <Text style={base.label}>
-            Dispatch Notifications{unreadCount > 0 ? ` (${unreadCount} unread)` : ''}
-          </Text>
-          <Text style={base.link}>View ›</Text>
         </Pressable>
       </Card>
     </>

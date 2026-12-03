@@ -74,6 +74,9 @@ export function useResidentData() {
       .on('postgres_changes', { event: '*', schema: 'public', table: 'schedules' }, () => {
         void load(true);
       })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'assignments' }, () => {
+        void load(true);
+      })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'announcements' }, () => {
         void load(true);
       })

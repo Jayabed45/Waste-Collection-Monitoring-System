@@ -24,7 +24,6 @@ export default function CollectorProfileScreen() {
   const { profile } = useAuthSession();
   const { primaryTruck } = useCollectorData();
   const [gpsSharing, setGpsSharing] = useState(true);
-  const [dispatchAlerts, setDispatchAlerts] = useState(true);
 
   return (
     <>
@@ -70,29 +69,11 @@ export default function CollectorProfileScreen() {
             thumbColor={gpsSharing ? green : '#f4f4f4'}
           />
         </View>
-        <View style={[base.line, base.lineLast]}>
-          <Text style={base.label}>New assignment & schedule alerts</Text>
-          <Switch
-            accessibilityLabel="New assignment and schedule alerts"
-            value={dispatchAlerts}
-            onValueChange={setDispatchAlerts}
-            trackColor={{ false: '#c8d2cc', true: '#9bd8a4' }}
-            thumbColor={dispatchAlerts ? green : '#f4f4f4'}
-          />
-        </View>
       </Card>
 
       <Card title="Field Operations">
         <Pressable accessibilityRole="button" onPress={() => router.push('/collector/reports')} style={base.line}>
           <Text style={base.label}>Incident Reports</Text>
-          <Text style={base.link}>Open ›</Text>
-        </Pressable>
-        <Pressable
-          accessibilityRole="button"
-          onPress={() => router.push('/collector/alerts')}
-          style={[base.line, base.lineLast]}
-        >
-          <Text style={base.label}>Dispatch Notifications</Text>
           <Text style={base.link}>Open ›</Text>
         </Pressable>
       </Card>

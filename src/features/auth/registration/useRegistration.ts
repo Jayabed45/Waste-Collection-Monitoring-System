@@ -1,11 +1,10 @@
 import { useRef, useState } from 'react';
-import { registerResident, type Role } from '@/backend/auth/auth.service';
+import { registerResident } from '@/backend/auth/auth.service';
 import { createTemporaryAuthClient } from '@/backend/supabase';
 
 const initial = { name: '', email: '', password: '', confirmation: '' };
 export function useRegistration() {
   const [fields, setFields] = useState(initial);
-  const [role, setRole] = useState<Role>('resident');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [complete, setComplete] = useState(false);
@@ -26,7 +25,7 @@ export function useRegistration() {
     submitting.current = true;
     setBusy(true);
     try {
-      await registerResident(createTemporaryAuthClient(), email, password, name, role);
+      await registerResident(createTemporaryAuthClient(), email, password, name, 'resident');
       setFields(previous => ({ ...previous, password: '', confirmation: '' }));
       setComplete(true);
     } catch (cause) {
@@ -36,5 +35,6 @@ export function useRegistration() {
       setBusy(false);
     }
   }
-  return { fields, role, setRole, error, busy, complete, change, submit };
+  return { fields, error, busy, complete, change, submit };
 }
+

@@ -115,6 +115,12 @@ export async function startCollectionTrip(
     }
     throw new Error(msg || 'Could not start collection trip.');
   }
+
+  const { error: pushError } = await client.functions.invoke('deliver-resident-notifications', {
+    body: { tripId: data.id },
+  });
+  if (pushError) console.warn('Trip started, but resident push delivery could not be started:', pushError.message);
+
   return data;
 }
 

@@ -7,7 +7,6 @@ export default function CollectorLayout() {
       subtitle="Collector Portal"
       tabs={collectorTabs}
       showLogout={false}
-      alertsHref="/collector/alerts"
     />
   );
 }

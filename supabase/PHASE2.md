@@ -4,7 +4,7 @@
 
 1. In SQL Editor, run [phase2_auth.sql](phase2_auth.sql) against the existing foundation. It adds the administrator-only account management function. The existing signup trigger creates each profile as a pending resident, independent of client metadata.
 2. In Authentication, enable Email/Password, allow new users, and **disable** email confirmation (Confirm email off) while email verification is disabled. In the **Reset password** email template include the recovery code, e.g. `Your recovery code is {{ .Token }}`. The mobile flow uses that code in the existing password field. The default link-only recovery template cannot complete this flow.
-3. For administrator-initiated invitations, deploy [manage-users/index.ts](functions/manage-users/index.ts) using **Edge Functions → Deploy a new function → Via Editor**, named `manage-users`. The function validates the bearer token with Supabase Auth and checks the caller's active membership through RLS before accessing the server-only invitation API. If using asymmetric Auth signing keys, disable the gateway's legacy JWT verification for this function; the function performs its own verification. Keep privileged keys in Supabase.
+3. Deploy [manage-users/index.ts](functions/manage-users/index.ts) as the `manage-users` Edge Function (for example, `supabase functions deploy manage-users`). The function validates the caller's active admin session, creates new collector accounts using the server-only Auth Admin API, sets them active, and saves an in-app account notification. Keep privileged keys in Supabase.
 4. Bootstrap the first admin from SQL Editor using that person's Auth user UUID. Subsequent approvals use the authenticated administrator RPC.
 
 ```sql
@@ -15,7 +15,8 @@ where id = '<first-admin-uuid>'::uuid;
 ## Account workflow
 
 - **Resident:** Open Create account from login, enter name, email, password and confirmation, then submit. The account awaits administrator approval.
-- **Collector or additional admin:** An active admin can call `inviteAccount(client, email)` to send an invitation, or approve an existing signup by calling `provisionAccount(client, userId, 'collector', 'active')` or using `'admin'`. Invitees may use password recovery to establish a password. The admin must use their own signed-in client for provisioning. No role is granted merely by sending an invitation.
+- **Collector:** An active admin creates a new collector account from **Manage Collectors > Add**, providing a name and email and optionally a temporary password. A blank password is generated securely. The account is created active with the collector role. Existing residents are not promoted through this flow.
+- **Additional admin:** Bootstrap the first administrator through SQL, then use the administrator-only `set_account_access` RPC to approve an existing profile with the `admin` role. The admin must use their own signed-in client for provisioning.
 - **Sign-in:** The shared login service supports active residents, collectors and admins. The existing dashboard requires an active admin. Resident and collector destinations are outside Phase 2.
 - **Password reset:** Enter email on login, tap Forgot password, enter the emailed code in Password, and tap Forgot password again. Enter the new password and tap again. Recovery operates in an isolated session. Changing email cancels the local flow.
 - **Session:** Remember me uses persistent storage. Unchecked sessions use memory. Native foregrounding starts refresh and revalidates admin membership. Logout ends the current device session. Database policies check the caller's current profile independently of UI state.

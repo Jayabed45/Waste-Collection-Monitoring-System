@@ -6,6 +6,8 @@ type Tables = Database['public']['Tables'];
 
 export type ResidentScheduleItem = Tables['schedules']['Row'] & {
   routeName: string;
+  isAssigned: boolean;
+  collectorName: string | null;
 };
 
 export type ResidentSnapshot = {
@@ -61,13 +63,14 @@ export function nearestTruckLocation(
 }
 
 export async function fetchResidentSnapshot(client: Client, residentId: string): Promise<ResidentSnapshot> {
-  const [residenceRes, areasRes, routesRes, schedulesRes, assignmentsRes, tripsRes, locationsRes, logsRes, announcementsRes] =
+  const [residenceRes, areasRes, routesRes, schedulesRes, assignmentsRes, collectorNamesRes, tripsRes, locationsRes, logsRes, announcementsRes] =
     await Promise.all([
       client.from('residences').select('*').eq('resident_id', residentId).maybeSingle(),
       client.from('areas').select('*').eq('is_active', true).order('name', { ascending: true }),
       client.from('routes').select('*').eq('is_active', true).order('route_name', { ascending: true }),
       client.from('schedules').select('*').order('collection_date', { ascending: true }),
       client.from('assignments').select('id,schedule_id'),
+      client.rpc('resident_schedule_collectors'),
       client.from('collection_trips').select('*').eq('status', 'active'),
       client.from('truck_locations').select('*').order('updated_at', { ascending: false }),
       client.from('collection_logs').select('*').order('collected_at', { ascending: false }).limit(25),
@@ -85,9 +88,16 @@ export async function fetchResidentSnapshot(client: Client, residentId: string):
   const routes = (routesRes.data ?? []).filter(route => !residence || route.area_id === residence.area_id);
   const routeMap = new Map(routes.map(route => [route.id, route.route_name]));
   const schedulesForArea = (schedulesRes.data ?? []).filter(schedule => routeMap.has(schedule.route_id));
+  const assignedScheduleIds = new Set((assignmentsRes.data ?? []).map(assignment => assignment.schedule_id));
+  const collectorNamesByScheduleId = new Map(
+    (collectorNamesRes.error ? [] : collectorNamesRes.data ?? [])
+      .map(item => [item.schedule_id, item.collector_names.join(', ')]),
+  );
   const schedules: ResidentScheduleItem[] = schedulesForArea.map(schedule => ({
     ...schedule,
     routeName: routeMap.get(schedule.route_id) ?? 'Collection Route',
+    isAssigned: assignedScheduleIds.has(schedule.id),
+    collectorName: collectorNamesByScheduleId.get(schedule.id) ?? null,
   }));
   const assignmentScheduleMap = new Map((assignmentsRes.data ?? []).map(assignment => [assignment.id, assignment.schedule_id]));
   const scheduleIdsForArea = new Set(schedulesForArea.map(schedule => schedule.id));

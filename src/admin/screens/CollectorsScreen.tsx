@@ -2,12 +2,10 @@ import { useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import type { Database } from '@/backend/database.types';
-import { useAuthSession } from '@/features/auth/AuthSession';
 import { StatusBadge } from '@/shared/components/StatusBadge';
 import { Card } from '../components/Card';
 import { FormModal } from '../components/FormModal';
 import { PageHeading } from '../components/PageHeading';
-import { useAdminOperations } from '../data/useAdminOperations';
 import { usePhase1 } from '../data/usePhase1';
 import { ink, mutedInk, styles as s } from '../styles/admin.styles';
 
@@ -72,6 +70,20 @@ const ls = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#e2e8e1',
   },
+  credentialBox: {
+    gap: 6,
+    padding: 12,
+    borderRadius: 10,
+    backgroundColor: '#f2f8f1',
+    borderWidth: 1,
+    borderColor: '#cfe4cf',
+  },
+  credentialValue: {
+    color: ink,
+    fontSize: 14,
+    fontWeight: '600',
+    marginBottom: 6,
+  },
   dangerButton: {
     minHeight: 42,
     borderRadius: 10,
@@ -90,9 +102,7 @@ const ls = StyleSheet.create({
 });
 
 export default function CollectorsScreen() {
-  const { profile } = useAuthSession();
-  const { collectors, loading, failed, reload, inviteCollector, setCollectorStatus, removeCollector } = usePhase1();
-  const { profiles, setUserAccess, reload: reloadOps } = useAdminOperations();
+  const { collectors, loading, failed, loadError, inviteCollector, setCollectorStatus, removeCollector } = usePhase1('collectors');
 
   const [filter, setFilter] = useState<'all' | AccountStatus>('all');
   const [showAdd, setShowAdd] = useState(false);
@@ -101,55 +111,51 @@ export default function CollectorsScreen() {
   const [feedback, setFeedback] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
 
+  const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [createdCredentials, setCreatedCredentials] = useState<{ email: string; password: string } | null>(null);
   const [inviting, setInviting] = useState(false);
 
-  // Never allow promoting the signed-in admin or existing admin accounts to collector
-  const nonCollectors = profiles.filter(
-    p => p.role !== 'collector' && p.role !== 'admin' && p.id !== profile?.id,
-  );
   const filtered = filter === 'all' ? collectors : collectors.filter(c => c.status === filter);
   const selectedCollector = collectors.find(c => c.id === selectedId) ?? null;
 
   async function handleInvite() {
     setErrorMsg('');
     setFeedback('');
+    const name = fullName.trim();
     const trimmed = email.trim();
+    if (!name) {
+      setErrorMsg('Enter the collector name.');
+      return;
+    }
     if (!trimmed || !trimmed.includes('@')) {
       setErrorMsg('Enter a valid email address.');
       return;
     }
+    if (password.trim() && password.trim().length < 8) {
+      setErrorMsg('A custom password must be at least 8 characters.');
+      return;
+    }
     setInviting(true);
     try {
-      await inviteCollector(trimmed);
-      await reloadOps();
+      const credentials = await inviteCollector({
+        fullName: name,
+        email: trimmed,
+        password: password.trim() || undefined,
+      });
+      setCreatedCredentials({ email: credentials.email, password: credentials.temporaryPassword });
+      setFullName('');
       setEmail('');
-      setShowAdd(false);
-      setFeedback(`Collector account provisioned for ${trimmed}.`);
+      setPassword('');
     } catch (err) {
       setErrorMsg(
         err instanceof Error
-          ? `${err.message} You can also promote a registered user below.`
+          ? err.message
           : 'Could not invite collector.',
       );
     } finally {
       setInviting(false);
-    }
-  }
-
-  async function handlePromote(userId: string, name: string) {
-    setBusyId(userId);
-    setErrorMsg('');
-    setFeedback('');
-    try {
-      await setUserAccess(userId, 'collector', 'active');
-      await reload('collectors');
-      setShowAdd(false);
-      setFeedback(`${name || 'User'} assigned as active collector.`);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Could not promote user.');
-    } finally {
-      setBusyId(null);
     }
   }
 
@@ -159,7 +165,6 @@ export default function CollectorsScreen() {
     setFeedback('');
     try {
       await setCollectorStatus(userId, status);
-      await reloadOps();
       setSelectedId(null);
       setFeedback(`Collector status set to ${status}.`);
     } catch (err) {
@@ -175,7 +180,6 @@ export default function CollectorsScreen() {
     setFeedback('');
     try {
       await removeCollector(userId);
-      await reloadOps();
       setSelectedId(null);
       setFeedback('Collector removed from active roster.');
     } catch (err) {
@@ -193,7 +197,7 @@ export default function CollectorsScreen() {
         backHref="/admin/manage"
         backLabel="Back to Manage"
       />
-      {failed && <Text style={s.errorText}>Could not load collectors.</Text>}
+      {failed && <Text style={s.errorText}>{loadError || 'Could not load collectors.'}</Text>}
       {!!feedback && <Text style={s.successText}>{feedback}</Text>}
       {!!errorMsg && <Text style={s.errorText}>{errorMsg}</Text>}
 
@@ -202,6 +206,10 @@ export default function CollectorsScreen() {
         action="+ Add"
         onPress={() => {
           setErrorMsg('');
+          setCreatedCredentials(null);
+          setFullName('');
+          setEmail('');
+          setPassword('');
           setShowAdd(true);
         }}
       >
@@ -261,47 +269,80 @@ export default function CollectorsScreen() {
         )}
       </Card>
 
-      <FormModal visible={showAdd} title="Add Collector" onClose={() => setShowAdd(false)}>
-        <Text style={s.fieldLabel}>Invite by Email</Text>
-        <TextInput
-          style={s.textInput}
-          value={email}
-          onChangeText={setEmail}
-          placeholder="collector@example.com"
-          keyboardType="email-address"
-          autoCapitalize="none"
-        />
-        <Pressable
-          accessibilityRole="button"
-          disabled={inviting}
-          onPress={handleInvite}
-          style={({ pressed }) => [s.primaryButton, (pressed || inviting) && s.buttonPressed]}
-        >
-          <Text style={s.primaryButtonText}>{inviting ? 'Provisioning…' : 'Send Invite'}</Text>
-        </Pressable>
-
-        {nonCollectors.length > 0 && (
+      <FormModal
+        visible={showAdd}
+        title="Add Collector"
+        onClose={() => {
+          setShowAdd(false);
+          setCreatedCredentials(null);
+        }}
+      >
+        {createdCredentials ? (
           <>
-            <Text style={s.fieldLabel}>Or Promote Existing Resident</Text>
-            {nonCollectors.slice(0, 6).map((u, i, arr) => (
-              <View key={u.id} style={[s.line, i === arr.length - 1 && s.lineLast]}>
-                <View style={{ flex: 1 }}>
-                  <Text style={s.itemTitle}>{u.full_name || 'Unnamed User'}</Text>
-                  <Text style={s.muted}>{u.role} · {u.status}</Text>
-                </View>
-                <Pressable
-                  accessibilityRole="button"
-                  hitSlop={8}
-                  disabled={busyId === u.id}
-                  onPress={() => handlePromote(u.id, u.full_name)}
-                >
-                  <Text style={s.link}>Promote ›</Text>
-                </Pressable>
-              </View>
-            ))}
+            <Text style={s.successText}>Collector account created and activated.</Text>
+            <Text style={s.muted}>Share these sign-in details with the collector. This password is shown only now.</Text>
+            <View style={ls.credentialBox}>
+              <Text style={s.fieldLabel}>Email</Text>
+              <Text style={ls.credentialValue}>{createdCredentials.email}</Text>
+              <Text style={s.fieldLabel}>Temporary password</Text>
+              <Text selectable style={ls.credentialValue}>{createdCredentials.password}</Text>
+            </View>
+            <Text style={s.muted}>An in-app notification is waiting in the collector’s Notifications screen.</Text>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => {
+                setCreatedCredentials(null);
+                setShowAdd(false);
+              }}
+              style={({ pressed }) => [s.primaryButton, pressed && s.buttonPressed]}
+            >
+              <Text style={s.primaryButtonText}>Done</Text>
+            </Pressable>
+          </>
+        ) : (
+          <>
+            <Text style={s.fieldLabel}>Collector name</Text>
+            <TextInput
+              style={s.textInput}
+              value={fullName}
+              onChangeText={setFullName}
+              placeholder="Full name"
+              autoCapitalize="words"
+              autoComplete="name"
+            />
+            <Text style={s.fieldLabel}>Email</Text>
+            <TextInput
+              style={s.textInput}
+              value={email}
+              onChangeText={setEmail}
+              placeholder="collector@example.com"
+              keyboardType="email-address"
+              autoCapitalize="none"
+              autoComplete="email"
+            />
+            <Text style={s.fieldLabel}>Temporary password (optional)</Text>
+            <TextInput
+              style={s.textInput}
+              value={password}
+              onChangeText={setPassword}
+              placeholder="Leave blank to generate one"
+              secureTextEntry
+              autoCapitalize="none"
+              autoComplete="new-password"
+            />
+            <Text style={s.muted}>The account will be active with the Collector role. A blank password is generated securely.</Text>
+            <Pressable
+              accessibilityRole="button"
+              disabled={inviting}
+              onPress={handleInvite}
+              style={({ pressed }) => [s.primaryButton, (pressed || inviting) && s.buttonPressed]}
+            >
+              <Text style={s.primaryButtonText}>{inviting ? 'Creating account…' : 'Create Collector'}</Text>
+            </Pressable>
+
+            {!!errorMsg && <Text style={s.errorText}>{errorMsg}</Text>}
           </>
         )}
-        {!!errorMsg && <Text style={s.errorText}>{errorMsg}</Text>}
       </FormModal>
 
       <FormModal

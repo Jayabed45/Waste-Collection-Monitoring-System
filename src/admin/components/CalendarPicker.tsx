@@ -27,8 +27,8 @@ const cs = StyleSheet.create({
     borderColor: '#dfe5e0',
     borderRadius: 12,
     backgroundColor: '#fafafa',
-    padding: 10,
-    gap: 8,
+    padding: 8,
+    gap: 4,
   },
   header: {
     flexDirection: 'row',
@@ -41,8 +41,8 @@ const cs = StyleSheet.create({
     color: ink,
   },
   navBtn: {
-    width: 34,
-    height: 34,
+    width: 30,
+    height: 30,
     borderRadius: 8,
     borderWidth: 1,
     borderColor: '#d0d9d2',
@@ -64,7 +64,7 @@ const cs = StyleSheet.create({
     fontSize: 11,
     fontWeight: '600',
     color: mutedInk,
-    paddingVertical: 2,
+    paddingVertical: 0,
   },
   grid: {
     flexDirection: 'row',
@@ -72,10 +72,10 @@ const cs = StyleSheet.create({
   },
   dayCell: {
     width: '14.285%',
-    aspectRatio: 1.15,
+    height: 31,
     alignItems: 'center',
     justifyContent: 'center',
-    borderRadius: 8,
+    borderRadius: 7,
   },
   dayToday: {
     borderWidth: 1,
@@ -85,7 +85,7 @@ const cs = StyleSheet.create({
     backgroundColor: green,
   },
   dayText: {
-    fontSize: 13,
+    fontSize: 12,
     fontWeight: '500',
     color: ink,
     fontVariant: ['tabular-nums'],
@@ -143,8 +143,8 @@ export function CalendarPicker({
   const nextWeekIso = useMemo(() => addDays(todayIso, 7), [todayIso]);
 
   return (
-    <View style={{ gap: 8 }}>
-      <View style={s.chipRow}>
+    <View style={{ gap: 5 }}>
+      <View style={[s.chipRow, { gap: 6 }]}>
         {[
           { label: 'Today', iso: todayIso },
           { label: 'Tomorrow', iso: tomorrowIso },
@@ -154,7 +154,7 @@ export function CalendarPicker({
             key={opt.label}
             accessibilityRole="button"
             onPress={() => pickQuick(opt.iso)}
-            style={[s.chip, value === opt.iso && s.chipSelected]}
+            style={[s.chip, { paddingHorizontal: 10, paddingVertical: 7 }, value === opt.iso && s.chipSelected]}
           >
             <Text style={[s.chipText, value === opt.iso && s.chipTextSelected]}>{opt.label}</Text>
           </Pressable>

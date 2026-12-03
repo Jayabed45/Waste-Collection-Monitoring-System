@@ -21,6 +21,7 @@ const emptyOps: AdminOperations = {
   reports: [],
   collectionLogs: [],
   completedTrips: [],
+  pendingSchedules: [],
 };
 
 export function useAdminOperations() {
@@ -32,6 +33,7 @@ export function useAdminOperations() {
   const load = useCallback(async (silent = false) => {
     if (!supabase) {
       setLoading(false);
+      setFailed(true);
       return;
     }
     if (!silent) setLoading(true);
@@ -61,6 +63,9 @@ export function useAdminOperations() {
         void load();
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'schedules' }, () => {
+        void load();
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'assignments' }, () => {
         void load();
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'reports' }, () => {

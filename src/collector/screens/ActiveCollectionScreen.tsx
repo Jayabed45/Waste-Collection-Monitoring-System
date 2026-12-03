@@ -13,6 +13,7 @@ import { buildTrackingRoutePath, filterRouteResidences } from '@/shared/utils/re
 import { styles as base } from '@/shared/styles/portal.styles';
 import { useCollectorData } from '../data/useCollectorData';
 import { styles as c } from '../styles/collector.styles';
+import { formatPhilippinesTime, philippinesScheduleEnd, philippinesScheduleStart } from '@/shared/utils/philippinesTime';
 
 type ActivePhase = 'active' | 'paused' | 'completed';
 type TripPhase = 'idle' | ActivePhase;
@@ -28,14 +29,12 @@ function formatElapsed(seconds: number) {
 
 function getStartAvailability(schedule: { collection_date: string; start_time: string } | null) {
   if (!schedule) return { allowed: true, message: '' };
-  const [year, month, day] = schedule.collection_date.split('-').map(Number);
-  const [hour, minute] = schedule.start_time.split(':').map(Number);
-  const startsAt = new Date(year, month - 1, day, hour, minute);
+  const startsAt = philippinesScheduleStart(schedule.collection_date, schedule.start_time);
   const now = new Date();
   if (now < startsAt) {
     return {
       allowed: false,
-      message: `Available ${startsAt.toLocaleDateString()} at ${startsAt.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`,
+      message: `Available ${schedule.collection_date} at ${schedule.start_time.slice(0, 5)} PHT`,
     };
   }
   return { allowed: true, message: '' };
@@ -67,9 +66,22 @@ export default function ActiveCollectionScreen() {
 
   const gpsSuppressedRef = useRef(false);
   const sendGpsPingRef = useRef(sendGpsPing);
+  const logStopRef = useRef(logStop);
+  const setTripStatusRef = useRef(setTripStatus);
+  const autoFinalizeTripRef = useRef<string | null>(null);
+  const autoFinalizeContextRef = useRef<{
+    tripId: string | null;
+    canFinalize: boolean;
+    deadlineMs: number | null;
+    remainingResidenceIds: string[];
+  }>({ tripId: null, canFinalize: false, deadlineMs: null, remainingResidenceIds: [] });
   useEffect(() => {
     sendGpsPingRef.current = sendGpsPing;
   }, [sendGpsPing]);
+  useEffect(() => {
+    logStopRef.current = logStop;
+    setTripStatusRef.current = setTripStatus;
+  }, [logStop, setTripStatus]);
 
   const phase: TripPhase = activeTrip ? (activeTrip.status === 'paused' ? 'paused' : 'active') : 'idle';
   const selectableAssignments = assignments.filter(item =>
@@ -148,6 +160,19 @@ export default function ActiveCollectionScreen() {
     : selectedRouteResidences.map(residence => ({ residence, areaName: selectedAssignment?.area?.name ?? null }));
   const tripLogs = activeTrip ? logs.filter(log => log.trip_id === activeTrip.id) : [];
   const loggedResidenceIds = new Set(tripLogs.map(log => log.residence_id).filter((id): id is string => Boolean(id)));
+  const activeSchedule = selectedAssignment?.schedule ?? null;
+  useEffect(() => {
+    autoFinalizeContextRef.current = {
+      tripId: activeTrip?.id ?? null,
+      canFinalize: Boolean(activeTrip && (activeTrip.status === 'active' || activeTrip.status === 'paused') && activeSchedule),
+      deadlineMs: activeSchedule
+        ? philippinesScheduleEnd(activeSchedule.collection_date, activeSchedule.end_time).getTime()
+        : null,
+      remainingResidenceIds: activeTrip
+        ? selectedRouteResidences.filter(residence => !loggedResidenceIds.has(residence.id)).map(residence => residence.id)
+        : [],
+    };
+  });
   const completedLoggerStopCount = loggerResidenceItems.filter(item => loggedResidenceIds.has(item.residence.id)).length;
   const nextLoggerResidence = loggerResidenceItems.find(item => !loggedResidenceIds.has(item.residence.id));
   const areaResidences = allRoutesView || mapAssignments.length > 1 ? selectedMapResidences : selectedRouteResidences;
@@ -191,6 +216,59 @@ export default function ActiveCollectionScreen() {
     } finally { setBusy(false); }
   }
   const activeResidence = nextLoggerResidence?.residence ?? null;
+
+  // At the scheduled cutoff, save all unlogged stops as missed and close the trip.
+  // The periodic check also runs after the app returns from the background.
+  useEffect(() => {
+    let cancelled = false;
+    async function finalizeExpiredTrip() {
+      const context = autoFinalizeContextRef.current;
+      if (!context.tripId || !context.canFinalize || context.deadlineMs === null || Date.now() < context.deadlineMs) return;
+      if (autoFinalizeTripRef.current === context.tripId) return;
+      autoFinalizeTripRef.current = context.tripId;
+      setBusy(true);
+      setFeedback({ text: 'Collection time ended. Recording remaining stops as missed…', isError: false });
+      let recorded = 0;
+      try {
+        for (const residenceId of context.remainingResidenceIds) {
+          await logStopRef.current({
+            tripId: context.tripId,
+            residenceId,
+            status: 'missed',
+            remarks: 'Automatically recorded as missed because the scheduled collection window ended.',
+          });
+          recorded += 1;
+        }
+        await setTripStatusRef.current(context.tripId, 'completed');
+        if (!cancelled) {
+          setFeedback({
+            text: recorded > 0
+              ? `Collection time ended. ${recorded} remaining stop${recorded === 1 ? ' was' : 's were'} recorded as missed.`
+              : 'Collection time ended. All stops were already recorded.',
+            isError: false,
+          });
+          router.replace('/collector/history');
+        }
+      } catch (error) {
+        autoFinalizeTripRef.current = null;
+        if (!cancelled) {
+          setFeedback({
+            text: error instanceof Error ? error.message : 'Could not automatically record remaining stops.',
+            isError: true,
+          });
+        }
+      } finally {
+        if (!cancelled) setBusy(false);
+      }
+    }
+
+    void finalizeExpiredTrip();
+    const timer = setInterval(() => void finalizeExpiredTrip(), 5000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [activeTrip?.id]);
 
   const activeLocation =
     truckLocations.find(loc => activeTrip && loc.trip_id === activeTrip.id) ?? null;
@@ -622,7 +700,7 @@ export default function ActiveCollectionScreen() {
         </Pressable>
         <SummaryRow
           label="Started at"
-          value={activeTrip ? new Date(activeTrip.started_at).toLocaleTimeString() : 'Not started'}
+          value={activeTrip ? formatPhilippinesTime(activeTrip.started_at) : 'Not started'}
           last
         />
       </Card>

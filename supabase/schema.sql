@@ -37,12 +37,14 @@ select id as user_id from public.profiles where role='admin' and status='active'
 
 create table public.areas (
   id uuid primary key default gen_random_uuid(), name text not null unique check(trim(name)<>''), description text,
-  boundary extensions.geometry(MultiPolygon,4326) not null check(extensions.st_isvalid(boundary) and not extensions.st_isempty(boundary)),
+  city text, province text, locality text,
+  boundary extensions.geometry(MultiPolygon,4326) check(boundary is null or (extensions.st_isvalid(boundary) and not extensions.st_isempty(boundary))),
   is_active boolean not null default true, created_at timestamptz not null default now()
 );
 create table public.residences (
   id uuid primary key default gen_random_uuid(), resident_id uuid not null unique references public.profiles(id) on delete cascade,
-  area_id uuid not null references public.areas(id), address text not null check(trim(address)<>''),
+  area_id uuid references public.areas(id), address text not null check(trim(address)<>''),
+  region text, city text, barangay text,
   latitude double precision not null check (latitude between -90 and 90),
   longitude double precision not null check (longitude between -180 and 180),
   location extensions.geography(Point,4326) generated always as
@@ -58,6 +60,7 @@ create table public.routes (
   id uuid primary key default gen_random_uuid(),
   area_id uuid not null references public.areas(id),
   route_name text not null check(trim(route_name)<>''),
+  barangays text[] not null default '{}',
   route_path extensions.geometry(LineString,4326),
   is_active boolean not null default true,
   created_at timestamptz not null default now()
@@ -105,11 +108,14 @@ create table public.push_tokens (
   is_active boolean not null default true, created_at timestamptz not null default now(), updated_at timestamptz not null default now()
 );
 create table public.notifications (
-  id uuid primary key default gen_random_uuid(), user_id uuid not null references public.profiles(id) on delete cascade, trip_id uuid references public.collection_trips(id),
+  id uuid primary key default gen_random_uuid(), user_id uuid not null references public.profiles(id) on delete cascade,
+  schedule_id uuid references public.schedules(id) on delete set null, trip_id uuid references public.collection_trips(id),
   title text not null, message text not null, type text not null, delivery_status public.delivery_status not null default 'queued',
   is_read boolean not null default false, sent_at timestamptz, created_at timestamptz not null default now(), check(type<>'proximity' or trip_id is not null)
 );
 create unique index one_proximity_notice on public.notifications(user_id,trip_id) where type='proximity';
+create unique index one_schedule_notice on public.notifications(user_id,schedule_id) where type='schedule' and schedule_id is not null;
+create unique index one_trip_started_notice on public.notifications(user_id,trip_id) where type='trip_started' and trip_id is not null;
 create table public.reports (
   id uuid primary key default gen_random_uuid(), reported_by uuid not null default auth.uid() references public.profiles(id), category text not null check(trim(category)<>''),
   description text not null check(trim(description)<>''), image_url text, status public.report_status not null default 'open',
@@ -119,6 +125,19 @@ create table public.announcements (
   id uuid primary key default gen_random_uuid(), title text not null check(trim(title)<>''), content text not null check(trim(content)<>''), created_by uuid not null references public.profiles(id),
   published_at timestamptz, is_published boolean not null default false, created_at timestamptz not null default now(), check(not is_published or published_at is not null)
 );
+
+create function public.area_outline(public.areas) returns jsonb
+language sql stable security invoker set search_path = '' as $$
+  select coalesce(extensions.st_asgeojson($1.boundary, 15)::jsonb,
+                  '{"type":"MultiPolygon","coordinates":[]}'::jsonb)
+$$;
+grant execute on function public.area_outline(public.areas) to authenticated;
+
+create function public.route_geojson(public.routes) returns jsonb
+language sql stable security invoker set search_path = '' as $$
+  select case when $1.route_path is null then null else extensions.st_asgeojson($1.route_path, 15)::jsonb end
+$$;
+grant execute on function public.route_geojson(public.routes) to authenticated;
 
 create function app_private.touch_updated_at() returns trigger language plpgsql set search_path='' as $$
 begin new.updated_at=now(); return new; end $$;
@@ -163,6 +182,10 @@ alter table public.notifications enable row level security;
 alter table public.reports enable row level security;
 alter table public.announcements enable row level security;
 revoke all on public.profiles, public.areas, public.residences, public.trucks, public.routes, public.schedules, public.assignments, public.collection_trips, public.truck_locations, public.collection_logs, public.push_tokens, public.notifications, public.reports, public.announcements, public.admin_users from public, anon, authenticated;
+-- The manage-users Edge Function uses the server-only service_role to create
+-- collector profiles and their in-app account notifications.
+grant select, insert, update, delete on public.profiles, public.notifications to service_role;
+grant select, update on public.push_tokens to service_role;
 revoke all on all functions in schema app_private from public, anon, authenticated;
 
 -- These lookups run with a fixed search path, bind the caller to auth.uid(),
@@ -186,6 +209,23 @@ create function app_private.can_read_schedule(target uuid) returns boolean langu
  join public.residences h on h.area_id=r.area_id where s.id=target and h.resident_id=auth.uid())
  else false end
 $$;
+create function public.resident_schedule_collectors()
+returns table(schedule_id uuid, collector_names text[])
+language sql stable security definer set search_path = '' as $$
+ select s.id,
+   array_agg(distinct coalesce(nullif(btrim(p.full_name), ''), 'Collector')
+     order by coalesce(nullif(btrim(p.full_name), ''), 'Collector'))
+ from public.residences h
+ join public.routes r on r.area_id = h.area_id
+ join public.schedules s on s.route_id = r.id
+ join public.assignments a on a.schedule_id = s.id
+ join public.profiles p on p.id = a.collector_id and p.role = 'collector'
+ where h.resident_id = (select auth.uid())
+   and (select app_private.active_role()) = 'resident'
+ group by s.id
+$$;
+revoke all on function public.resident_schedule_collectors() from public, anon;
+grant execute on function public.resident_schedule_collectors() to authenticated;
 create function app_private.can_read_live_trip(target uuid) returns boolean language sql stable security definer set search_path='' as $$
  select exists(select from public.collection_trips t join public.assignments a on a.id=t.assignment_id
  where t.id=target and t.status='active' and app_private.can_read_schedule(a.schedule_id))
@@ -194,10 +234,8 @@ $$;
 -- Enforce invariants even for server-side writes.
 create function app_private.validate_residence() returns trigger language plpgsql security definer set search_path='' as $$
 begin
- if not exists(select from public.profiles where id=new.resident_id and role='resident') or
- not exists(select from public.areas where id=new.area_id and is_active and
- extensions.st_covers(boundary,extensions.st_setsrid(extensions.st_makepoint(new.longitude,new.latitude),4326))) then
-   raise exception 'Residence requires a resident and coordinates within an active service area' using errcode='23514';
+ if not exists(select from public.profiles where id=new.resident_id and role='resident') then
+   raise exception 'Residence requires a valid resident account' using errcode='23514';
  end if;
  return new;
 end $$;
@@ -268,6 +306,91 @@ end $$;
 create trigger queue_proximity_notice after insert or update of latitude,longitude,speed on public.truck_locations
 for each row execute function app_private.queue_proximity_notice();
 
+create function app_private.queue_schedule_notice()
+returns trigger language plpgsql security definer set search_path='' as $$
+declare
+ route_label text;
+begin
+ if new.status <> 'scheduled' then return new; end if;
+
+ select coalesce(nullif(trim(rt.route_name),''), ar.name)
+ into route_label
+ from public.routes rt
+ join public.areas ar on ar.id=rt.area_id
+ where rt.id=new.route_id;
+ if route_label is null then return new; end if;
+
+ insert into public.notifications(user_id,schedule_id,title,message,type)
+ select p.id,new.id,'Collection scheduled',
+   format('Hello %s, waste collection is scheduled for %s between %s and %s on %s. Please have your waste ready for pickup.',
+     coalesce(nullif(trim(p.full_name),''),'Resident'),
+     to_char(new.collection_date,'FMDay, FMMonth DD, YYYY'),
+     to_char(new.start_time,'FMHH12:MI AM'),
+     to_char(new.end_time,'FMHH12:MI AM'),
+     route_label),
+   'schedule'
+ from public.routes rt
+ join public.residences h on (
+   h.area_id=rt.area_id
+   or (coalesce(trim(h.barangay),'')<>'' and exists (
+     select 1 from unnest(coalesce(rt.barangays,array[]::text[])) as route_area(name)
+     where lower(trim(route_area.name))=lower(trim(h.barangay))
+   ))
+ )
+ join public.profiles p on p.id=h.resident_id and p.role='resident' and p.status='active'
+ where rt.id=new.route_id
+ on conflict (user_id,schedule_id) where type='schedule' and schedule_id is not null do nothing;
+
+ return new;
+end $$;
+revoke all on function app_private.queue_schedule_notice() from public,anon,authenticated;
+create trigger queue_schedule_notice after insert on public.schedules
+for each row execute function app_private.queue_schedule_notice();
+
+create function app_private.queue_trip_started_notice()
+returns trigger language plpgsql security definer set search_path='' as $$
+declare
+ route_id uuid;
+ route_area_id uuid;
+ route_label text;
+ collector_label text;
+begin
+ if new.status <> 'active' then return new; end if;
+
+ select rt.id,rt.area_id,coalesce(nullif(trim(rt.route_name),''),ar.name),
+   coalesce(nullif(trim(collector.full_name),''),'your collector')
+ into route_id,route_area_id,route_label,collector_label
+ from public.assignments a
+ join public.schedules s on s.id=a.schedule_id
+ join public.routes rt on rt.id=s.route_id
+ join public.areas ar on ar.id=rt.area_id
+ join public.profiles collector on collector.id=new.collector_id
+ where a.id=new.assignment_id;
+ if route_id is null or route_area_id is null or route_label is null then return new; end if;
+
+ insert into public.notifications(user_id,trip_id,title,message,type)
+ select p.id,new.id,'Collection has started',
+   format('Hello %s, %s has started the waste collection route for %s. Please have your waste ready for pickup.',
+     coalesce(nullif(trim(p.full_name),''),'Resident'),collector_label,route_label),
+   'trip_started'
+ from public.routes rt
+ join public.residences h on (
+   h.area_id=rt.area_id
+   or (coalesce(trim(h.barangay),'')<>'' and exists (
+     select 1 from unnest(coalesce(rt.barangays,array[]::text[])) as route_area(name)
+     where lower(trim(route_area.name))=lower(trim(h.barangay))
+   ))
+ )
+ join public.profiles p on p.id=h.resident_id and p.role='resident' and p.status='active'
+ where rt.id=route_id
+ on conflict (user_id,trip_id) where type='trip_started' and trip_id is not null do nothing;
+
+ return new;
+end $$;
+revoke all on function app_private.queue_trip_started_notice() from public,anon,authenticated;
+create trigger queue_trip_started_notice after insert on public.collection_trips
+for each row execute function app_private.queue_trip_started_notice();
+
 grant select on public.admin_users to authenticated;
 grant select on public.profiles,public.areas,public.residences,public.trucks,public.routes,public.schedules,public.assignments,public.collection_trips,public.truck_locations,public.collection_logs,public.push_tokens,public.notifications,public.reports,public.announcements to authenticated;
 
@@ -309,10 +432,13 @@ create policy truck_read on public.trucks for select to authenticated using
  (exists(select from public.assignments a where a.truck_id=trucks.id and a.collector_id=(select auth.uid())));
 create policy residence_read on public.residences for select to authenticated using
  ((select app_private.active_role())='admin' or ((select app_private.active_role())='resident' and resident_id=(select auth.uid())) or ((select app_private.active_role())='collector' and app_private.can_read_area(area_id)));
-grant insert(resident_id,area_id,address,latitude,longitude),update(area_id,address,latitude,longitude) on public.residences to authenticated;
+grant insert(resident_id,area_id,address,region,city,barangay,latitude,longitude),update(area_id,address,region,city,barangay,latitude,longitude) on public.residences to authenticated;
+grant delete on public.residences to authenticated;
 create policy residence_create on public.residences for insert to authenticated with check
  (resident_id=(select auth.uid()) and (select app_private.active_role())='resident');
 create policy residence_edit on public.residences for update to authenticated using
+ (resident_id=(select auth.uid()) and (select app_private.active_role())='resident');
+create policy residence_delete on public.residences for delete to authenticated using
  (resident_id=(select auth.uid()) and (select app_private.active_role())='resident');
 
 grant insert(assignment_id,collector_id,truck_id,status),update(status,ended_at) on public.collection_trips to authenticated;
@@ -390,6 +516,14 @@ begin
  if not exists (select from pg_publication_tables where pubname='supabase_realtime'
                 and schemaname='public' and tablename='notifications') then
    alter publication supabase_realtime add table public.notifications;
+ end if;
+ if not exists (select from pg_publication_tables where pubname='supabase_realtime'
+                and schemaname='public' and tablename='schedules') then
+   alter publication supabase_realtime add table public.schedules;
+ end if;
+ if not exists (select from pg_publication_tables where pubname='supabase_realtime'
+                and schemaname='public' and tablename='assignments') then
+   alter publication supabase_realtime add table public.assignments;
  end if;
 end $$;
 commit;

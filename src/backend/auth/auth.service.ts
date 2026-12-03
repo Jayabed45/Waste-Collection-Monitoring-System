@@ -1,4 +1,4 @@
-import type { SupabaseClient } from '@supabase/supabase-js';
+import { FunctionsFetchError, FunctionsHttpError, type SupabaseClient } from '@supabase/supabase-js';
 import type { Database } from '../database.types';
 
 type Client = SupabaseClient<Database>;
@@ -7,7 +7,18 @@ export type Role = Profile['role'];
 
 export async function getProfile(client: Client, id: string): Promise<Profile> {
   const { data, error } = await client.from('profiles').select('*').eq('id', id).single();
-  if (error) throw new Error('Could not verify account access. Check your connection and try again.');
+  if (error) {
+    if (error.code === 'PGRST116') {
+      throw new Error('Your account has no profile in this Supabase project. Ask an administrator to restore or recreate the account profile.');
+    }
+    if (error.code === '42501' || error.code === 'PGRST301') {
+      throw new Error('Supabase denied access to your account profile. Check the profiles SELECT permission and profile_read policy in schema.sql.');
+    }
+    if (error.message.toLowerCase().includes('fetch')) {
+      throw new Error('Could not connect to Supabase. Check your internet connection and the app’s Supabase URL.');
+    }
+    throw new Error(`Could not load your account profile (${error.code || 'unknown'}): ${error.message}`);
+  }
   return data;
 }
 
@@ -70,8 +81,34 @@ export async function provisionAccount(client: Client, userId: string, role: Rol
   if (error) throw error;
 }
 
-export async function inviteAccount(client: Client, email: string): Promise<string> {
-  const { data, error } = await client.functions.invoke<{ userId: string }>('manage-users', { body: { email } });
-  if (error || !data?.userId) throw new Error('Could not invite this account.');
-  return data.userId;
+export type CreatedCollectorCredentials = {
+  userId: string;
+  email: string;
+  temporaryPassword: string;
+};
+
+export async function createCollectorAccount(
+  client: Client,
+  input: { fullName: string; email: string; password?: string },
+): Promise<CreatedCollectorCredentials> {
+  const { data, error } = await client.functions.invoke<CreatedCollectorCredentials>('manage-users', {
+    body: {
+      action: 'create-collector',
+      fullName: input.fullName.trim(),
+      email: input.email.trim(),
+      ...(input.password?.trim() ? { password: input.password.trim() } : {}),
+    },
+  });
+  if (error instanceof FunctionsFetchError) {
+    throw new Error('Could not reach the manage-users Edge Function. Check the connection, CORS response, and that this function is deployed to the Supabase project configured in the app.');
+  }
+  if (error instanceof FunctionsHttpError) {
+    const body = await error.context.json().catch(() => null) as { message?: string } | null;
+    throw new Error(body?.message || error.message);
+  }
+  if (error) throw new Error(error.message || 'Could not create collector account.');
+  if (!data?.userId || !data.temporaryPassword) {
+    throw new Error((data as { message?: string } | null)?.message || 'Collector function returned an incomplete response.');
+  }
+  return data;
 }

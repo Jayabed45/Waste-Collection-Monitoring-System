@@ -1,11 +1,12 @@
 import { Link, useLocalSearchParams } from 'expo-router';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
 
 import type { AssignmentFull } from '@/backend/services/admin.service';
 import { TrackingPreview } from '@/shared/components/TrackingPreview';
 import { StatusBadge } from '@/shared/components/StatusBadge';
 import { buildTrackingRoutePath, filterRouteResidences } from '@/shared/utils/residenceFilters';
+import { formatPhilippinesWallTime, philippinesDateISO, philippinesScheduleEnd } from '@/shared/utils/philippinesTime';
 import { Card } from '../components/Card';
 import { FormModal } from '../components/FormModal';
 import { PageHeading } from '../components/PageHeading';
@@ -17,8 +18,9 @@ export default function AssignmentsScreen() {
   const { scheduleId, scheduleIds } = useLocalSearchParams<{ scheduleId?: string; scheduleIds?: string }>();
   const { collectors, trucks, routes, assignments, loading, failed, addAssignment, editAssignment, removeAssignment } =
     usePhase1();
-  const { schedules, residences } = useAdminOperations();
+  const { schedules, residences, completedTrips } = useAdminOperations();
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const [feedback, setFeedback] = useState('');
   const [listError, setListError] = useState('');
   const initialScheduleIds = scheduleIds
@@ -36,7 +38,24 @@ export default function AssignmentsScreen() {
   const [formError, setFormError] = useState('');
   const [multiAreaConfirmed, setMultiAreaConfirmed] = useState(Boolean(scheduleIds));
 
-  const selectedSchedules = schedules.filter(sc => form.schedule_ids.includes(sc.id));
+  useEffect(() => {
+    const timer = setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => clearInterval(timer);
+  }, []);
+
+  const completedScheduleIds = new Set(assignments
+    .filter(assignment => assignment.scheduleStatus === 'completed' || assignment.tripStatus === 'completed')
+    .map(assignment => assignment.schedule_id));
+  completedTrips.forEach(trip => completedScheduleIds.add(trip.scheduleId));
+  const todayIso = philippinesDateISO();
+  const upcomingSchedules = schedules.filter(sc =>
+    sc.status === 'scheduled' &&
+    sc.collection_date >= todayIso &&
+    philippinesScheduleEnd(sc.collection_date, sc.end_time).getTime() > nowMs &&
+    !completedScheduleIds.has(sc.id),
+  );
+  const eligibleScheduleIds = new Set(upcomingSchedules.map(schedule => schedule.id));
+  const selectedSchedules = schedules.filter(sc => form.schedule_ids.includes(sc.id) && eligibleScheduleIds.has(sc.id));
   const pinnedStopMap = new Map<string, (typeof residences)[number]>();
   for (const sc of selectedSchedules) {
     const scRoute = routes.find(r => r.id === sc.route_id);
@@ -76,7 +95,9 @@ export default function AssignmentsScreen() {
   const busyTruckIds = new Set(conflictingAssignments.map(a => a.truck_id));
 
   function conflictReason(items: AssignmentFull[]) {
-    return items.map(item => `${item.routeName} · ${item.collectionDate}${item.startTime ? ` ${item.startTime}–${item.endTime}` : ''}`).join(', ');
+    return items.map(item => `${item.routeName} · ${item.collectionDate}${item.startTime
+      ? ` ${formatPhilippinesWallTime(item.startTime)}–${formatPhilippinesWallTime(item.endTime)} PHT`
+      : ''}`).join(', ');
   }
 
   function openCreate() {
@@ -109,11 +130,12 @@ export default function AssignmentsScreen() {
   function selectSchedule(id: string) {
     setMultiAreaConfirmed(false);
     setForm(f => {
+      const validIds = f.schedule_ids.filter(scheduleId => eligibleScheduleIds.has(scheduleId));
       const nextIds = editingId
         ? [id]
-        : f.schedule_ids.includes(id)
-          ? f.schedule_ids.filter(item => item !== id)
-          : [...f.schedule_ids, id];
+        : validIds.includes(id)
+          ? validIds.filter(item => item !== id)
+          : [...validIds, id];
       return {
         ...f,
         schedule_ids: nextIds,
@@ -125,6 +147,10 @@ export default function AssignmentsScreen() {
     setFormError('');
     setFeedback('');
     if (form.schedule_ids.length === 0) { setFormError('Select at least one route schedule.'); return; }
+    if (form.schedule_ids.some(id => !upcomingSchedules.some(schedule => schedule.id === id))) {
+      setFormError('Remove completed or past schedules and select an upcoming schedule.');
+      return;
+    }
     if (!form.collector_id) { setFormError('Select an available collector.'); return; }
     if (!form.truck_id) { setFormError('Select an available truck.'); return; }
     if (!editingId && selectedAreaNames.length > 1 && !multiAreaConfirmed) {
@@ -180,10 +206,6 @@ export default function AssignmentsScreen() {
 
   const activeCollectors = collectors.filter(c => c.status === 'active' || c.id === form.collector_id);
   const availableTrucks = trucks.filter(t => t.status === 'available' || t.id === form.truck_id);
-  const upcomingSchedules = schedules.filter(
-    sc => sc.status === 'scheduled' || form.schedule_ids.includes(sc.id),
-  );
-
   return (
     <>
       <PageHeading
@@ -230,7 +252,9 @@ export default function AssignmentsScreen() {
                     </Text>
                     <Text style={s.muted}>
                       {a.collectionDate}
-                      {a.startTime && a.endTime ? ` (${a.startTime}–${a.endTime})` : ''}
+                      {a.startTime && a.endTime
+                        ? ` (${formatPhilippinesWallTime(a.startTime)}–${formatPhilippinesWallTime(a.endTime)} PHT)`
+                        : ''}
                     </Text>
                     <Text style={s.muted}>
                       {pinnedStops.length} pinned {pinnedStops.length === 1 ? 'residence' : 'residences'}
@@ -283,7 +307,7 @@ export default function AssignmentsScreen() {
         <Text style={s.fieldLabel}>
           {editingId
             ? '1. Select Schedule'
-            : `1. Select Route Schedules (${form.schedule_ids.length} selected)`}
+            : `1. Select Route Schedules (${form.schedule_ids.filter(id => eligibleScheduleIds.has(id)).length} selected)`}
         </Text>
         {upcomingSchedules.length === 0 ? (
           <Text style={s.muted}>No upcoming schedules. Create a schedule first.</Text>
@@ -300,7 +324,7 @@ export default function AssignmentsScreen() {
                   style={[s.chip, selected && s.chipSelected]}
                 >
                   <Text style={[s.chipText, selected && s.chipTextSelected]}>
-                    {sc.routeName} · {sc.collection_date} ({sc.start_time.slice(0, 5)}–{sc.end_time.slice(0, 5)})
+                    {sc.routeName} · {sc.collection_date} ({formatPhilippinesWallTime(sc.start_time)}–{formatPhilippinesWallTime(sc.end_time)} PHT)
                   </Text>
                 </Pressable>
               );

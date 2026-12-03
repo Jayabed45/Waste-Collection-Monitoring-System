@@ -36,7 +36,7 @@ export default function RegisterScreen() {
             {form.complete ? (
               <Animated.View entering={entrance.feedback}>
                 <Text accessibilityRole="header" style={s.heading}>Account created</Text>
-                <Text style={styles.small}>Your account for {form.fields.email.trim()} has been created. An administrator will review your request for {form.role} access.</Text>
+                <Text style={styles.small}>Your resident account for {form.fields.email.trim()} has been created. An administrator will review your request.</Text>
               </Animated.View>
             ) : (
               <>
@@ -44,19 +44,7 @@ export default function RegisterScreen() {
                   <Text accessibilityRole="header" style={s.heading}>Create account</Text>
                 </Animated.View>
                 <Animated.View entering={entrance.email}>
-                  <Text style={s.label}>Requested role</Text>
-                  <View style={s.roles} accessibilityRole="radiogroup" accessibilityLabel="Requested role">
-                    {(['resident', 'collector', 'admin'] as const).map(role => {
-                      const selected = form.role === role;
-                      return <Pressable key={role} accessibilityRole="radio" accessibilityLabel={role}
-                        accessibilityState={{ checked: selected, disabled: form.busy }} disabled={form.busy}
-                        onPress={() => form.setRole(role)} style={[s.option, selected && s.selected]}>
-                        <Text style={[s.box, selected && s.checked]}>{selected ? '✓' : ''}</Text>
-                        <Text style={s.roleName}>{role}</Text>
-                      </Pressable>;
-                    })}
-                  </View>
-                  <Text style={styles.small}>Account access requires administrator approval.</Text>
+                  <Text style={styles.small}>Create a resident account. Account access requires administrator approval.</Text>
                   {inputs.map(({ key, label, autoComplete }) => (
                     <View key={key}>
                       <Text style={s.label}>{label}</Text>
@@ -84,3 +72,4 @@ export default function RegisterScreen() {
     </SafeAreaView>
   );
 }
+

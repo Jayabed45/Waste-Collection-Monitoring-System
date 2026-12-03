@@ -15,12 +15,21 @@ export function useNotifications() {
   const profileId = profile?.id;
   const [items, setItems] = useState<NotificationItem[]>([]);
   const [loading, setLoading] = useState(false);
+  const [failed, setFailed] = useState(false);
 
   const load = useCallback(async () => {
-    if (!supabase || !profile) return;
+    if (!supabase || !profile) {
+      setItems([]);
+      setFailed(false);
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     try {
       setItems(await listNotifications(supabase, profile.id));
+      setFailed(false);
+    } catch {
+      setFailed(true);
     } finally {
       setLoading(false);
     }
@@ -53,13 +62,19 @@ export function useNotifications() {
 
   async function markRead(id: string) {
     if (!supabase) return;
-    await markNotificationRead(supabase, id);
-    setItems(previous => previous.map(item => (item.id === id ? { ...item, is_read: true } : item)));
+    try {
+      await markNotificationRead(supabase, id);
+      setItems(previous => previous.map(item => (item.id === id ? { ...item, is_read: true } : item)));
+      setFailed(false);
+    } catch {
+      setFailed(true);
+    }
   }
 
   return {
     items,
     loading,
+    failed,
     unreadCount: items.filter(item => !item.is_read).length,
     markRead,
     reload: load,
