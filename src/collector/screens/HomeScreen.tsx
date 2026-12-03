@@ -224,17 +224,6 @@ export default function CollectorHomeScreen() {
         </View>
       </Card>
 
-      <Card title="Dispatch Actions">
-        <Pressable
-          accessibilityRole="button"
-          onPress={() => router.push('/collector/reports')}
-          style={({ pressed }) => [base.line, pressed && base.buttonPressed]}
-        >
-          <AppIcon name="Reports" size={18} color={green} />
-          <Text style={base.label}>Report Truck Breakdown / Road Blockage</Text>
-          <Text style={base.link}>Report ›</Text>
-        </Pressable>
-      </Card>
     </>
   );
 }

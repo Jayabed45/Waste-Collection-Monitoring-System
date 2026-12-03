@@ -5,11 +5,9 @@ import type { Database } from '@/backend/database.types';
 import {
   approveUserAccount,
   fetchAdminOperations,
-  updateReportStatus,
   type AdminOperations,
 } from '@/backend/services/admin.service';
 import { supabase } from '@/backend/supabase';
-import { useAuthSession } from '@/features/auth/AuthSession';
 
 const emptyOps: AdminOperations = {
   todayProgress: { completed: 0, inProgress: 0, pending: 0 },
@@ -18,14 +16,12 @@ const emptyOps: AdminOperations = {
   profiles: [],
   residences: [],
   areas: [],
-  reports: [],
   collectionLogs: [],
   completedTrips: [],
   pendingSchedules: [],
 };
 
 export function useAdminOperations() {
-  const { profile } = useAuthSession();
   const [data, setData] = useState<AdminOperations>(emptyOps);
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
@@ -72,9 +68,6 @@ export function useAdminOperations() {
       .on('postgres_changes', { event: '*', schema: 'public', table: 'assignments' }, () => {
         void load();
       })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'reports' }, () => {
-        void load();
-      })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'residences' }, () => {
         void load();
       })
@@ -101,11 +94,5 @@ export function useAdminOperations() {
     return result;
   }
 
-  async function changeReportStatus(reportId: string, status: Database['public']['Enums']['report_status']) {
-    if (!supabase || !profile) throw new Error('Sign in as administrator.');
-    await updateReportStatus(supabase, { reportId, status, resolvedBy: profile.id });
-    await load();
-  }
-
-  return { ...data, loading, failed, loadError, reload: load, setUserAccess, changeReportStatus };
+  return { ...data, loading, failed, loadError, reload: load, setUserAccess };
 }

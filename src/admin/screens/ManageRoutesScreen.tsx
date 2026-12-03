@@ -107,9 +107,6 @@ export default function ManageRoutesScreen() {
         address: r.address,
         latitude: r.latitude,
         longitude: r.longitude,
-        waste_description: null,
-        image_url: null,
-        reported_at: null,
         barangay: r.barangay ?? r.areaName,
       }));
   }, [residences, selectedAreas]);
@@ -181,9 +178,6 @@ export default function ManageRoutesScreen() {
     address: residence.address,
     latitude: residence.latitude,
     longitude: residence.longitude,
-    waste_description: null,
-    image_url: null,
-    reported_at: null,
     barangay: residence.barangay ?? residence.areaName,
   })) : [];
   const viewingRoutePath = viewingRoute?.geojson?.coordinates ?? [];

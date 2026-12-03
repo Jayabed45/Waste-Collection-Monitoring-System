@@ -1,4 +1,5 @@
 import { createClient } from 'npm:@supabase/supabase-js@2.119.2';
+import { claimNotificationEmails, deliverNotificationEmails } from '../_shared/notification-email.ts';
 
 const cors = {
   'Access-Control-Allow-Origin': '*',
@@ -56,6 +57,16 @@ Deno.serve(async request => {
     return reply({ message: 'Only the collector with the active trip can request notice delivery.' }, 403);
   }
 
+  const { data: emailCandidates, error: emailQueryError } = await server.from('notifications')
+    .select('id,user_id,title,message')
+    .eq('trip_id', tripId)
+    .eq('type', 'proximity')
+    .eq('email_delivery_status', 'queued')
+    .limit(500);
+  if (emailQueryError) return reply({ message: 'Could not load queued notification emails.' }, 503);
+  const claimedEmails = await claimNotificationEmails(server, (emailCandidates ?? []).map(notice => notice.id));
+  const emailResults = await deliverNotificationEmails(server, claimedEmails);
+
   const { data: notices, error: noticesError } = await server
     .from('notifications')
     .select('id,user_id,title,message')
@@ -65,7 +76,7 @@ Deno.serve(async request => {
     .limit(100);
   if (noticesError) return reply({ message: 'Could not load queued resident notices.' }, 503);
   const queued = (notices ?? []) as QueuedNotice[];
-  if (queued.length === 0) return reply({ queued: 0, sent: 0 });
+  if (queued.length === 0) return reply({ queued: 0, sent: 0, emailResults });
 
   const userIds = [...new Set(queued.map(notice => notice.user_id))];
   const { data: tokens, error: tokensError } = await server
@@ -75,7 +86,7 @@ Deno.serve(async request => {
     .in('user_id', userIds);
   if (tokensError) return reply({ message: 'Could not load resident push registrations.' }, 503);
   const activeTokens = (tokens ?? []) as PushToken[];
-  if (activeTokens.length === 0) return reply({ queued: queued.length, sent: 0 });
+  if (activeTokens.length === 0) return reply({ queued: queued.length, sent: 0, emailResults });
 
   const noticesByUser = new Map(queued.map(notice => [notice.user_id, notice]));
   const sentUsers = new Set<string>();
@@ -134,5 +145,5 @@ Deno.serve(async request => {
     if (error) return reply({ message: 'Push was sent but delivery status could not be saved.' }, 503);
   }
 
-  return reply({ queued: queued.length, sent: sentNoticeIds.length });
+  return reply({ queued: queued.length, sent: sentNoticeIds.length, emailResults });
 });

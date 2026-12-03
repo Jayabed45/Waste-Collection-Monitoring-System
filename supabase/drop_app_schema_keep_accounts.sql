@@ -62,6 +62,7 @@ begin
       and p.prokind = 'f'
       and p.proname = any (array[
         'admin_city_households',
+        'admin_residence_pin_lookup',
         'admin_delete_assignment',
         'area_outline',
         'collector_itinerary',
@@ -79,7 +80,6 @@ end $$;
 drop schema if exists app_private cascade;
 
 drop type if exists
-  public.report_status,
   public.delivery_status,
   public.log_status,
   public.trip_status,

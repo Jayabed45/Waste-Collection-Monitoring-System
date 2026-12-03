@@ -1,6 +1,5 @@
 import { useState } from 'react';
-import { router } from 'expo-router';
-import { Pressable, Switch, Text, View } from 'react-native';
+import { Switch, Text, View } from 'react-native';
 
 import { useAuthSession } from '@/features/auth/AuthSession';
 import { Card } from '@/shared/components/Card';
@@ -69,13 +68,6 @@ export default function CollectorProfileScreen() {
             thumbColor={gpsSharing ? green : '#f4f4f4'}
           />
         </View>
-      </Card>
-
-      <Card title="Field Operations">
-        <Pressable accessibilityRole="button" onPress={() => router.push('/collector/reports')} style={base.line}>
-          <Text style={base.label}>Incident Reports</Text>
-          <Text style={base.link}>Open ›</Text>
-        </Pressable>
       </Card>
 
       <LogoutCard />

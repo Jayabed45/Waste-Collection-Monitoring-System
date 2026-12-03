@@ -25,19 +25,14 @@ export async function fetchSavedHouseholds() {
   const pageSize = 500;
   for (let offset = 0; ; offset += pageSize) {
     const { data, error } = await supabase.from('residences')
-      .select('*, area:areas(name,city,province), resident:profiles!residences_resident_id_fkey!inner(full_name,role,status,waste:reports!reports_reported_by_fkey(description,image_url,created_at))')
+      .select('*, area:areas(name,city,province), resident:profiles!residences_resident_id_fkey!inner(full_name,role,status)')
       .eq('resident.role', 'resident').eq('resident.status', 'active')
-      .eq('resident.waste.category', 'Waste ready for pickup').in('resident.waste.status', ['open', 'reviewing'])
-      .order('created_at', { referencedTable: 'resident.waste', ascending: false })
-      .limit(1, { referencedTable: 'resident.waste' })
       .order('id').range(offset, offset + pageSize - 1);
     if (error) throw new Error(error.message);
     for (const row of data) {
-      const report = row.resident.waste[0];
       homes.push({
         id: row.id, address: row.address, latitude: row.latitude, longitude: row.longitude,
-        resident_name: row.resident.full_name, waste_description: report?.description ?? null,
-        image_url: report?.image_url ?? null, reported_at: report?.created_at ?? null,
+        resident_name: row.resident.full_name,
         region: row.region?.trim() || row.area?.province || '',
         city: row.city?.trim() || row.area?.city || '',
         barangay: row.barangay?.trim() || row.area?.name || null,

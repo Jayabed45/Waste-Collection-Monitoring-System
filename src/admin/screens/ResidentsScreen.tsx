@@ -38,8 +38,10 @@ export default function ResidentsScreen() {
     setEmailWarning('');
     try {
       const result = await setUserAccess(userId, role, 'active');
-      setFeedback(`Account activated as ${role}.`);
-      if (!result.emailSent) setEmailWarning(`Account is active, but confirmation email was not sent: ${result.emailError || 'Check Gmail SMTP secrets and Edge Function logs.'}`);
+      setFeedback(result.emailSent
+        ? `Resident approved. Approval email sent to their registered email address.`
+        : `Account activated as ${role}.`);
+      if (!result.emailSent) setEmailWarning(`Account is active, but the approval email was not sent: ${result.emailError || 'Check Gmail SMTP secrets and Edge Function logs.'}`);
     } catch (error) {
       const message = error instanceof Error
         ? error.message

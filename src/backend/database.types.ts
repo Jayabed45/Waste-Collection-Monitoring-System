@@ -189,6 +189,9 @@ export type Database = {
           message: string;
           type: string;
           delivery_status: Database['public']['Enums']['delivery_status'];
+          email_delivery_status: 'queued' | 'sending' | 'sent' | 'failed';
+          email_sent_at: string | null;
+          email_error: string | null;
           is_read: boolean;
           sent_at: string | null;
           created_at: string;
@@ -203,6 +206,9 @@ export type Database = {
           message: string;
           type: string;
           delivery_status?: Database['public']['Enums']['delivery_status'];
+          email_delivery_status?: 'queued' | 'sending' | 'sent' | 'failed';
+          email_sent_at?: string | null;
+          email_error?: string | null;
           is_read?: boolean;
           sent_at?: string | null;
           created_at?: string;
@@ -217,6 +223,9 @@ export type Database = {
           message?: string;
           type?: string;
           delivery_status?: Database['public']['Enums']['delivery_status'];
+          email_delivery_status?: 'queued' | 'sending' | 'sent' | 'failed';
+          email_sent_at?: string | null;
+          email_error?: string | null;
           is_read?: boolean;
           sent_at?: string | null;
           created_at?: string;
@@ -292,45 +301,6 @@ export type Database = {
         };
         Relationships: [
           { foreignKeyName: "push_tokens_user_id_fkey"; columns: ["user_id"]; referencedRelation: "profiles"; referencedColumns: ["id"] },
-        ];
-      };
-      reports: {
-        Row: {
-          id: string;
-          reported_by: string;
-          category: string;
-          description: string;
-          image_url: string | null;
-          status: Database['public']['Enums']['report_status'];
-          resolved_by: string | null;
-          created_at: string;
-          updated_at: string;
-        };
-        Insert: {
-          id?: string;
-          reported_by?: string;
-          category: string;
-          description: string;
-          image_url?: string | null;
-          status?: Database['public']['Enums']['report_status'];
-          resolved_by?: string | null;
-          created_at?: string;
-          updated_at?: string;
-        };
-        Update: {
-          id?: string;
-          reported_by?: string;
-          category?: string;
-          description?: string;
-          image_url?: string | null;
-          status?: Database['public']['Enums']['report_status'];
-          resolved_by?: string | null;
-          created_at?: string;
-          updated_at?: string;
-        };
-        Relationships: [
-          { foreignKeyName: "reports_reported_by_fkey"; columns: ["reported_by"]; referencedRelation: "profiles"; referencedColumns: ["id"] },
-          { foreignKeyName: "reports_resolved_by_fkey"; columns: ["resolved_by"]; referencedRelation: "profiles"; referencedColumns: ["id"] },
         ];
       };
       residences: {
@@ -535,7 +505,6 @@ export type Database = {
         Args: { target_region: string; target_city: string };
         Returns: {
           id: string; resident_name: string; address: string; latitude: number; longitude: number;
-          waste_description: string | null; image_url: string | null; reported_at: string | null;
           barangay: string | null;
         }[];
       };
@@ -554,7 +523,6 @@ export type Database = {
       account_status: "pending" | "active" | "inactive" | "suspended";
       delivery_status: "queued" | "submitted" | "delivered" | "failed";
       log_status: "collected" | "missed" | "skipped";
-      report_status: "open" | "reviewing" | "resolved" | "closed";
       schedule_status: "scheduled" | "cancelled" | "completed";
       trip_status: "active" | "paused" | "completed" | "cancelled";
       truck_status: "available" | "maintenance" | "retired";

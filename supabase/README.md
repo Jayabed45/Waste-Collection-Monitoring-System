@@ -1,6 +1,6 @@
 # Waste collection database
 
-For a complete app-schema reset that preserves Supabase Auth accounts and their profile roles, follow [DATABASE_RESET.md](DATABASE_RESET.md). This is destructive to operational data; do not run it if trips, submitted reports, or collection history must be retained.
+For a complete app-schema reset that preserves Supabase Auth accounts and their profile roles, follow [DATABASE_RESET.md](DATABASE_RESET.md). This is destructive to operational data; do not run it if trips or collection history must be retained.
 
 ## Phase 1
 
@@ -43,7 +43,11 @@ Apply [migrations/20261203000400_allow_residence_registration_without_area_bound
 
 For development databases where registered areas are not synchronized, route columns or computed functions are missing, or admin truck/assignment screens cannot load their tables, apply [migrations/20261203000500_repair_admin_area_truck_assignment_access.sql](migrations/20261203000500_repair_admin_area_truck_assignment_access.sql). It restores area and route fields/functions plus admin-only RLS grants/policies for areas, routes, trucks, and assignments.
 
-To allow residents to remove registered locations while preserving submitted collection reports, apply [migrations/20261203000600_allow_resident_location_delete.sql](migrations/20261203000600_allow_resident_location_delete.sql) to an existing project. It grants the resident delete operation, saves each stop's address in its collection log, and clears only the log's link to the removed current residence, retaining submitted outcomes and timestamps. The equivalent delete grant and row policy are included in `schema.sql` for new projects. Auto-populated areas follow edited registrations; areas without current pinned residences are hidden from the current area list while their historical rows remain for existing schedules and collection records. Admins can review the latest submitted stop reports in **Collections**.
+To allow residents to remove registered locations while preserving collection history, apply [migrations/20261203000600_allow_resident_location_delete.sql](migrations/20261203000600_allow_resident_location_delete.sql) to an existing project. Auto-populated areas follow edited registrations; areas without current pinned residences are hidden from the current area list while their historical rows remain for existing schedules and collection records. Admins can review collected, missed, and skipped stop outcomes in **Collections** and trip summaries in **Reports**.
+
+Incident and resident waste reports have been removed. Apply [migrations/20261203001200_disable_incident_reports.sql](migrations/20261203001200_disable_incident_reports.sql) to an existing database to remove report-related data from the household map RPC and revoke access to legacy report rows without deleting them. Fresh installs created from `schema.sql` do not create the incident-report table.
+
+Notification emails are dispatched by the same authenticated Edge Functions that handle push delivery. Apply [migrations/20261203001300_notification_emails.sql](migrations/20261203001300_notification_emails.sql) and deploy `deliver-user-notifications`, `deliver-resident-notifications`, `deliver-proximity-notices`, and `manage-users`. Configure `GMAIL_USER`, `GMAIL_APP_PASSWORD`, and optionally `MAIL_FROM_NAME` as Supabase Edge Function secrets. Each notice tracks email delivery independently from push delivery; existing notification rows are not re-emailed by the migration.
 
 On an existing database, run [dashboard_active_routes.sql](dashboard_active_routes.sql) to make the dashboard count only active routes in active areas with a current registered pickup point.
 

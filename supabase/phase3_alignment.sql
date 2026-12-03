@@ -123,13 +123,7 @@ create policy log_update on public.collection_logs for update to authenticated
     )
   );
 
--- 5. Keep admin report resolution explicit with check.
-drop policy if exists report_resolve on public.reports;
-create policy report_resolve on public.reports for update to authenticated
-  using ((select app_private.active_role()) = 'admin')
-  with check ((select app_private.active_role()) = 'admin');
-
--- 6. Auto-complete the schedule when its collection trip is completed, freeing the collector & truck for reassignment.
+-- 5. Auto-complete the schedule when its collection trip is completed, freeing the collector & truck for reassignment.
 create or replace function app_private.complete_schedule_on_trip_done()
 returns trigger language plpgsql security definer set search_path = '' as $$
 begin

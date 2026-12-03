@@ -12,7 +12,12 @@ delete from public.notifications;
 delete from public.collection_trips;
 delete from public.assignments;
 delete from public.schedules;
-delete from public.reports;
+do $$
+begin
+  if to_regclass('public.reports') is not null then
+    execute 'delete from public.reports';
+  end if;
+end $$;
 delete from public.announcements;
 delete from public.push_tokens;
 delete from public.residences;

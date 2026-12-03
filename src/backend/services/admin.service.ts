@@ -481,11 +481,6 @@ export type AdminTruckLive = Tables['truck_locations']['Row'] & {
   collectorName: string;
 };
 
-export type AdminReportItem = Tables['reports']['Row'] & {
-  reporterName: string;
-  reporterRole: Role | null;
-};
-
 export type AdminCollectionLog = Tables['collection_logs']['Row'] & {
   residenceAddress: string | null;
   collectorName: string;
@@ -519,7 +514,6 @@ export type AdminOperations = {
   profiles: Profile[];
   residences: AdminResidenceItem[];
   areas: Tables['areas']['Row'][];
-  reports: AdminReportItem[];
   collectionLogs: AdminCollectionLog[];
   completedTrips: AdminCompletedTripReport[];
   pendingSchedules: AdminPendingScheduleReport[];
@@ -551,7 +545,7 @@ export async function fetchDashboardTotals(client: Client): Promise<DashboardTot
 }
 
 export async function fetchAdminOperations(client: Client): Promise<AdminOperations> {
-  const [schedulesRes, routesRes, areasRes, assignmentsRes, tripsRes, locationsRes, trucksRes, profilesRes, residencesRes, reportsRes, collectionLogsRes] =
+  const [schedulesRes, routesRes, areasRes, assignmentsRes, tripsRes, locationsRes, trucksRes, profilesRes, residencesRes, collectionLogsRes] =
     await Promise.all([
       client.from('schedules').select('*').order('collection_date', { ascending: true }),
       client.from('routes').select('*').order('route_name', { ascending: true }),
@@ -562,7 +556,6 @@ export async function fetchAdminOperations(client: Client): Promise<AdminOperati
       client.from('trucks').select('*'),
       client.from('profiles').select('*').order('created_at', { ascending: false }),
       client.from('residences').select('*').order('created_at', { ascending: false }),
-      client.from('reports').select('*').order('created_at', { ascending: false }).limit(30),
       client.from('collection_logs').select('*').order('collected_at', { ascending: false }),
     ]);
 
@@ -571,7 +564,7 @@ export async function fetchAdminOperations(client: Client): Promise<AdminOperati
     ['service areas', areasRes.error?.message], ['assignments', assignmentsRes.error?.message],
     ['collection trips', tripsRes.error?.message], ['truck locations', locationsRes.error?.message],
     ['trucks', trucksRes.error?.message], ['profiles', profilesRes.error?.message],
-    ['registered residences', residencesRes.error?.message], ['resident reports', reportsRes.error?.message],
+    ['registered residences', residencesRes.error?.message],
     ['collection logs', collectionLogsRes.error?.message],
   ].find(([, message]) => message);
   if (failedQuery) throw new Error(`Could not load ${failedQuery[0]}: ${failedQuery[1]}`);
@@ -669,15 +662,6 @@ export async function fetchAdminOperations(client: Client): Promise<AdminOperati
     };
   });
 
-  const reports: AdminReportItem[] = (reportsRes.data ?? []).map(rep => {
-    const reporter = profileMap.get(rep.reported_by);
-    return {
-      ...rep,
-      reporterName: reporter?.full_name || 'User',
-      reporterRole: reporter?.role ?? null,
-    };
-  });
-
   const completedTripRows = trips.filter(trip => trip.status === 'completed');
   const completedTripIds = completedTripRows.map(trip => trip.id);
   const completedLogsRes = completedTripIds.length > 0
@@ -736,22 +720,10 @@ export async function fetchAdminOperations(client: Client): Promise<AdminOperati
     profiles,
     residences,
     areas: areasRes.data ?? [],
-    reports,
     collectionLogs,
     completedTrips,
     pendingSchedules,
   };
-}
-
-export async function updateReportStatus(
-  client: Client,
-  input: { reportId: string; status: Database['public']['Enums']['report_status']; resolvedBy: string },
-): Promise<void> {
-  const { error } = await client
-    .from('reports')
-    .update({ status: input.status, resolved_by: input.resolvedBy })
-    .eq('id', input.reportId);
-  if (error) throw new Error('Could not update report status.');
 }
 
 export async function approveUserAccount(

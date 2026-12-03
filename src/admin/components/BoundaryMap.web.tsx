@@ -64,7 +64,7 @@ export function BoundaryMap(props: BoundaryMapProps) {
     for (const home of households) {
       const label = document.createElement('span');
       label.textContent = home.resident_name || 'Resident';
-      const fill = home.waste_description ? '#b85c12' : '#275c88';
+      const fill = '#275c88';
       ready.L.marker([home.latitude, home.longitude], {
         icon: ready.L.divIcon({
           className: '', iconSize: [26, 26], iconAnchor: [13, 13],

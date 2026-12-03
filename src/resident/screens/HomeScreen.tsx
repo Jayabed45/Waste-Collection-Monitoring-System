@@ -14,7 +14,6 @@ import { green, styles as s } from '@/shared/styles/portal.styles';
 import { distanceFromHomeKm, estimateArrivalMinutes, formatDistance, nearestTruckLocation, useResidentData } from '../data/useResidentData';
 
 const quickServices = [
-  { label: 'Reports', sub: 'Submit & track issues', href: '/resident/reports', icon: 'Reports' },
   { label: 'History', sub: 'Past pickups', href: '/resident/history', icon: 'Collections' },
   { label: 'Waste Guide', sub: 'Segregation tips', href: '/resident/guide', icon: 'clipboard' },
 ] as const;

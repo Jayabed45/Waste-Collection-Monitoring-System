@@ -1,7 +1,6 @@
 import { useFocusEffect } from 'expo-router';
 import { supabase } from '@/backend/supabase';
 import { useCallback, useMemo, useRef, useState } from 'react';
-import { Image } from 'expo-image';
 import { Pressable, Text, View } from 'react-native';
 import { fetchSavedHouseholds, matchesLocation, type SavedHousehold } from './savedHouseholds';
 import { styles as s } from '../styles/admin.styles';
@@ -66,7 +65,7 @@ export function CityHouseholdMap({ region, city, barangay, fitHomes, ...map }: B
         {showAll || !region ? 'All saved pickup pins' : 'Registered pickup pins in ' + location}{!status && ' (' + visibleHomes.length + ')'}
       </Text>
       <Text style={s.muted}>{status || (visibleHomes.length
-        ? visibleHomes.length + ' registered trash pins shown. Tap a trash icon for details. Orange = reported waste ready for pickup.'
+        ? visibleHomes.length + ' registered pickup pins shown. Tap a pin for resident details.'
         : homes.length ? 'No saved pin matches these location labels.' : 'No saved pickup pins are visible to this account.')}</Text>
       {!status && homes.length > matchingHomes.length && <Pressable accessibilityRole="button" onPress={() => setAllPinsSelection(showAll ? '' : selection)}>
         <Text style={s.link}>{showAll ? 'Show selected location' : 'View all saved pins (' + homes.length + ')'}</Text>
@@ -78,10 +77,6 @@ export function CityHouseholdMap({ region, city, barangay, fitHomes, ...map }: B
         <Text style={s.itemTitle}>{selected.resident_name || 'Resident'}</Text>
         <Text style={s.itemBody}>{selected.address}</Text>
         <Text style={s.muted}>{[selected.barangay, selected.city, selected.region].filter(Boolean).join(', ') || 'Location labels unavailable'}</Text>
-        <Text style={s.itemBody}>{selected.waste_description || 'No open household pickup report.'}</Text>
-        {selected.reported_at && <Text style={s.muted}>Reported {new Date(selected.reported_at).toLocaleString()}</Text>}
-        {selected.image_url && <Image source={{ uri: selected.image_url }} contentFit="contain"
-          accessibilityLabel="Resident-submitted waste photo" style={{ height: 160, width: '100%' }} />}
       </View>}
     </>
   </View>;

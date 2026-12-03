@@ -179,7 +179,7 @@ export function BoundaryMap(props: BoundaryMapProps) {
             onHousehold?.(home.id);
           }}
         >
-          <View style={[styles.household, { backgroundColor: home.waste_description ? '#b85c12' : '#275c88' }]}>
+          <View style={[styles.household, { backgroundColor: '#275c88' }]}>
             <MaterialIcons name="delete" size={16} color="white" />
           </View>
         </Marker>

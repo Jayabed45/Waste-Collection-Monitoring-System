@@ -18,11 +18,11 @@ export default function CollectionsScreen() {
       <Card title="Today">
         <CollectionStatusChart progress={todayProgress} />
       </Card>
-      <Card title={`Recent Submitted Stop Reports (${collectionLogs.length})`}>
+      <Card title={`Recent Stop Outcomes (${collectionLogs.length})`}>
         {loading && collectionLogs.length === 0 ? (
-          <Text style={s.muted}>Loading submitted stop reports…</Text>
+          <Text style={s.muted}>Loading stop outcomes…</Text>
         ) : collectionLogs.length === 0 ? (
-          <Text style={s.muted}>No submitted stop reports yet. Collector-submitted collected, missed, and skipped outcomes appear here.</Text>
+          <Text style={s.muted}>No stop outcomes yet. Collector-submitted collected, missed, and skipped outcomes appear here.</Text>
         ) : (
           collectionLogs.map((log, index) => (
             <View key={log.id} style={[s.listItem, index === collectionLogs.length - 1 && s.lineLast]}>

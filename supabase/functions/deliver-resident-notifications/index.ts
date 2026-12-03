@@ -1,5 +1,6 @@
 import { createClient } from 'npm:@supabase/supabase-js@2.119.2';
 import { corsHeaders } from 'npm:@supabase/supabase-js@2.119.2/cors';
+import { claimNotificationEmails, deliverNotificationEmails } from '../_shared/notification-email.ts';
 
 const authOptions = { persistSession: false, autoRefreshToken: false };
 const reply = (body: Record<string, unknown>, status = 200) =>
@@ -64,6 +65,18 @@ Deno.serve(async request => {
     }
 
     const server = createClient(supabaseUrl, serviceRoleKey, { auth: authOptions });
+    const emailQuery = server.from('notifications')
+      .select('id,user_id,title,message')
+      .eq('email_delivery_status', 'queued')
+      .eq('type', scheduleId ? 'schedule' : 'trip_started')
+      .limit(500);
+    const { data: emailCandidates, error: emailQueryError } = await (scheduleId
+      ? emailQuery.eq('schedule_id', scheduleId)
+      : emailQuery.eq('trip_id', tripId));
+    if (emailQueryError) return reply({ message: 'Could not load queued notification emails.' }, 503);
+    const claimedEmails = await claimNotificationEmails(server, (emailCandidates ?? []).map(notice => notice.id));
+    const emailResults = await deliverNotificationEmails(server, claimedEmails);
+
     const { data: pendingNotices, error: noticeError } = await server.from('notifications')
       .select('id,user_id,title,message,type')
       .eq(noticeQueryColumn, noticeTargetId)
@@ -72,7 +85,7 @@ Deno.serve(async request => {
       .limit(500);
     if (noticeError) return reply({ message: 'Could not load queued resident notifications.' }, 503);
     const notices = (pendingNotices ?? []) as Notice[];
-    if (notices.length === 0) return reply({ queued: 0, submitted: 0, withoutPushToken: 0 });
+    if (notices.length === 0) return reply({ queued: 0, submitted: 0, withoutPushToken: 0, emailResults });
 
     const recipientIds = [...new Set(notices.map(notice => notice.user_id))];
     const { data: registeredTokens, error: tokenError } = await server.from('push_tokens')
@@ -82,7 +95,7 @@ Deno.serve(async request => {
     if (tokenError) return reply({ message: 'Could not load resident push registrations.' }, 503);
     const tokens = (registeredTokens ?? []) as PushToken[];
     if (tokens.length === 0) {
-      return reply({ queued: notices.length, submitted: 0, withoutPushToken: notices.length });
+      return reply({ queued: notices.length, submitted: 0, withoutPushToken: notices.length, emailResults });
     }
 
     const noticeByUser = new Map(notices.map(notice => [notice.user_id, notice]));
@@ -172,6 +185,7 @@ Deno.serve(async request => {
       submitted: submittedIds.size,
       failed: failed.length,
       withoutPushToken: notices.length - targetNoticeIds.length,
+      emailResults,
     });
   } catch (error) {
     console.error('deliver-resident-notifications failed:', error);

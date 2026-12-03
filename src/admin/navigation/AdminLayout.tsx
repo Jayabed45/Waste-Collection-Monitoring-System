@@ -1,7 +1,6 @@
 import { PortalLayout } from '@/shared/navigation/PortalLayout';
 import type { IconName } from '@/shared/components/AppIcon';
 import type { PortalTab } from '@/shared/navigation/PortalNavigation';
-import { PushTestPanel } from '@/features/notifications/test/PushTestPanel';
 import { adminTabs } from './adminTabs';
 
 /** Map each tab label to a valid AppIcon name. */
@@ -24,7 +23,6 @@ export default function AdminLayout() {
     <PortalLayout
       subtitle="Monitoring System"
       tabs={tabs}
-      renderNotifications={() => <PushTestPanel />}
     />
   );
 }

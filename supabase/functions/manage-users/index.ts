@@ -134,8 +134,8 @@ Deno.serve(async (request: Request) => {
       'Keep these sign-in details private.',
     ].join('\n'),
     type: 'account',
-  });
-  if (notice.error) {
+  }).select('id').single();
+  if (notice.error || !notice.data) {
     console.error('Collector account notification insert failed:', notice.error);
     const cleanup = await server.auth.admin.deleteUser(userId);
     return reply(cleanup.error
@@ -163,9 +163,18 @@ Deno.serve(async (request: Request) => {
       ].join('\n'),
     });
     emailSent = true;
+    await server.from('notifications').update({
+      email_delivery_status: 'sent',
+      email_sent_at: new Date().toISOString(),
+      email_error: null,
+    }).eq('id', notice.data.id);
   } catch (error) {
     console.error('Collector account email delivery failed:', error);
     emailError = error instanceof Error ? error.message : 'Email delivery failed. Check Gmail SMTP secrets and function logs.';
+    await server.from('notifications').update({
+      email_delivery_status: 'failed',
+      email_error: 'Email delivery failed. Check the Edge Function logs.',
+    }).eq('id', notice.data.id);
   }
 
   return Response.json({ userId, email, temporaryPassword, emailSent, emailError }, { status: 201, headers: corsHeaders });

@@ -14,7 +14,6 @@ create type public.schedule_status as enum ('scheduled', 'cancelled', 'completed
 create type public.trip_status as enum ('active', 'paused', 'completed', 'cancelled');
 create type public.log_status as enum ('collected', 'missed', 'skipped');
 create type public.delivery_status as enum ('queued', 'submitted', 'delivered', 'failed');
-create type public.report_status as enum ('open', 'reviewing', 'resolved', 'closed');
 
 create table public.profiles (
   id uuid primary key references auth.users(id) on delete cascade,
@@ -130,6 +129,8 @@ create table public.notifications (
   trip_id uuid references public.collection_trips(id),
   assignment_id uuid references public.assignments(id) on delete set null,
   title text not null, message text not null, type text not null, delivery_status public.delivery_status not null default 'queued',
+  email_delivery_status text not null default 'queued' check(email_delivery_status in ('queued','sending','sent','failed')),
+  email_sent_at timestamptz, email_error text,
   is_read boolean not null default false, sent_at timestamptz, created_at timestamptz not null default now(), check(type<>'proximity' or trip_id is not null)
 );
 create unique index one_proximity_notice on public.notifications(user_id,trip_id) where type='proximity';
@@ -138,11 +139,6 @@ create unique index one_trip_started_notice on public.notifications(user_id,trip
 create unique index one_assignment_notice on public.notifications(user_id,assignment_id) where type='assignment' and assignment_id is not null;
 create unique index one_admin_trip_started_notice on public.notifications(user_id,trip_id) where type='admin_trip_started' and trip_id is not null;
 create unique index one_admin_trip_completed_notice on public.notifications(user_id,trip_id) where type='admin_trip_completed' and trip_id is not null;
-create table public.reports (
-  id uuid primary key default gen_random_uuid(), reported_by uuid not null default auth.uid() references public.profiles(id), category text not null check(trim(category)<>''),
-  description text not null check(trim(description)<>''), image_url text, status public.report_status not null default 'open',
-  resolved_by uuid references public.profiles(id), created_at timestamptz not null default now(), updated_at timestamptz not null default now()
-);
 create table public.announcements (
   id uuid primary key default gen_random_uuid(), title text not null check(trim(title)<>''), content text not null check(trim(content)<>''), created_by uuid not null references public.profiles(id),
   published_at timestamptz, is_published boolean not null default false, created_at timestamptz not null default now(), check(not is_published or published_at is not null)
@@ -167,7 +163,6 @@ create trigger touch_profiles before update on public.profiles for each row exec
 create trigger touch_residences before update on public.residences for each row execute function app_private.touch_updated_at();
 create trigger touch_trucks before update on public.trucks for each row execute function app_private.touch_updated_at();
 create trigger touch_push_tokens before update on public.push_tokens for each row execute function app_private.touch_updated_at();
-create trigger touch_reports before update on public.reports for each row execute function app_private.touch_updated_at();
 create index areas_boundary_gist on public.areas using gist(boundary);
 create index routes_route_path_gist on public.routes using gist(route_path);
 create index residences_location_gist on public.residences using gist(location);
@@ -186,8 +181,6 @@ create index collection_logs_residence_id_idx on public.collection_logs(residenc
 create index notifications_user_id_idx on public.notifications(user_id);
 create index notifications_trip_id_idx on public.notifications(trip_id);
 create index push_tokens_user_id_idx on public.push_tokens(user_id);
-create index reports_reported_by_idx on public.reports(reported_by);
-create index reports_resolved_by_idx on public.reports(resolved_by);
 create index announcements_created_by_idx on public.announcements(created_by);
 alter table public.profiles enable row level security;
 alter table public.areas enable row level security;
@@ -201,9 +194,8 @@ alter table public.truck_locations enable row level security;
 alter table public.collection_logs enable row level security;
 alter table public.push_tokens enable row level security;
 alter table public.notifications enable row level security;
-alter table public.reports enable row level security;
 alter table public.announcements enable row level security;
-revoke all on public.profiles, public.areas, public.residences, public.trucks, public.routes, public.schedules, public.assignments, public.collection_trips, public.truck_locations, public.collection_logs, public.push_tokens, public.notifications, public.reports, public.announcements, public.admin_users from public, anon, authenticated;
+revoke all on public.profiles, public.areas, public.residences, public.trucks, public.routes, public.schedules, public.assignments, public.collection_trips, public.truck_locations, public.collection_logs, public.push_tokens, public.notifications, public.announcements, public.admin_users from public, anon, authenticated;
 -- The manage-users Edge Function uses the server-only service_role to create
 -- collector profiles and their in-app account notifications.
 grant select, insert, update, delete on public.profiles, public.notifications to service_role;
@@ -511,7 +503,7 @@ create trigger queue_admin_missed_stop_notice after insert or update of status o
 for each row execute function app_private.queue_admin_missed_stop_notice();
 
 grant select on public.admin_users to authenticated;
-grant select on public.profiles,public.areas,public.residences,public.trucks,public.routes,public.schedules,public.assignments,public.collection_trips,public.truck_locations,public.collection_logs,public.push_tokens,public.notifications,public.reports,public.announcements to authenticated;
+grant select on public.profiles,public.areas,public.residences,public.trucks,public.routes,public.schedules,public.assignments,public.collection_trips,public.truck_locations,public.collection_logs,public.push_tokens,public.notifications,public.announcements to authenticated;
 
 create policy profile_read on public.profiles for select to authenticated using
  (id=(select auth.uid()) or (select app_private.active_role())='admin');
@@ -591,20 +583,14 @@ create policy residence_delete on public.residences for delete to authenticated 
 create function public.admin_city_households(target_region text, target_city text)
 returns table (
  id uuid, resident_name text, address text, latitude double precision, longitude double precision,
- waste_description text, image_url text, reported_at timestamptz, barangay text
+ barangay text
 )
 language sql stable security invoker set search_path = '' as $$
  select h.id, p.full_name::text, h.address, h.latitude::double precision, h.longitude::double precision,
-   w.description, w.image_url, w.created_at,
    coalesce(nullif(trim(h.barangay),''),a.name) as barangay
  from public.residences h
  left join public.areas a on a.id=h.area_id
  join public.profiles p on p.id=h.resident_id
- left join lateral (
-   select r.description,r.image_url,r.created_at from public.reports r
-   where r.reported_by=p.id and r.category='Waste ready for pickup' and r.status in ('open','reviewing')
-   order by r.created_at desc,r.id desc limit 1
- ) w on true
  where (select app_private.active_role())='admin'
    and p.role='resident' and p.status='active'
    and lower(trim(coalesce(nullif(trim(h.region),''),a.province,'')))=lower(trim(target_region))
@@ -686,12 +672,6 @@ create policy notice_read on public.notifications for select to authenticated us
 grant update(is_read) on public.notifications to authenticated;
 create policy notice_mark on public.notifications for update to authenticated using
  (user_id=(select auth.uid()) and (select app_private.active_role()) is not null);
-create policy report_read on public.reports for select to authenticated using
- ((select app_private.active_role())='admin' or (reported_by=(select auth.uid()) and (select app_private.active_role()) is not null));
-grant insert(category,description,image_url),update(status,resolved_by) on public.reports to authenticated;
-create policy report_create on public.reports for insert to authenticated with check
- (reported_by=(select auth.uid()) and (select app_private.active_role()) is not null);
-create policy report_resolve on public.reports for update to authenticated using ((select app_private.active_role())='admin');
 create policy announcement_read on public.announcements for select to authenticated using
  (is_published and published_at<=now() and (select app_private.active_role()) is not null);
 

@@ -1,7 +1,6 @@
 import { useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
 
-import type { Database } from '@/backend/database.types';
 import { formatPhilippinesDateTime, formatPhilippinesTime, formatPhilippinesWallTime } from '@/shared/utils/philippinesTime';
 import { StatusBadge } from '@/shared/components/StatusBadge';
 import { Card } from '../components/Card';
@@ -9,27 +8,11 @@ import { PageHeading } from '../components/PageHeading';
 import { useAdminOperations } from '../data/useAdminOperations';
 import { styles as s } from '../styles/admin.styles';
 
-type ReportStatus = Database['public']['Enums']['report_status'];
 type CollectionReportTab = 'completed' | 'missed' | 'pending';
 
 export default function ReportsScreen() {
-  const { reports, collectionLogs, completedTrips, pendingSchedules, loading, failed, changeReportStatus } = useAdminOperations();
+  const { collectionLogs, completedTrips, pendingSchedules, loading, failed } = useAdminOperations();
   const [selectedTab, setSelectedTab] = useState<CollectionReportTab>('completed');
-  const [busyId, setBusyId] = useState<string | null>(null);
-  const [feedback, setFeedback] = useState('');
-
-  async function handleStatus(reportId: string, status: ReportStatus) {
-    setBusyId(reportId);
-    setFeedback('');
-    try {
-      await changeReportStatus(reportId, status);
-      setFeedback(`Report marked ${status}.`);
-    } catch (error) {
-      setFeedback(error instanceof Error ? error.message : 'Could not update report.');
-    } finally {
-      setBusyId(null);
-    }
-  }
 
   const missedLogs = collectionLogs.filter(log => log.status === 'missed' || log.status === 'skipped');
   const tabRows = [
@@ -42,7 +25,6 @@ export default function ReportsScreen() {
     <>
       <PageHeading title="Reports" description="Collection reports generated from submitted trip outcomes and schedules" />
       {failed && <Text style={s.muted}>Could not load reports.</Text>}
-      {feedback ? <Text style={s.successText}>{feedback}</Text> : null}
 
       <Card title="Collection Status Reports">
         <View style={s.chipRow}>
@@ -116,50 +98,6 @@ export default function ReportsScreen() {
         )}
       </Card>
 
-      <Card title={`Resident Reports (${reports.length})`}>
-        {loading && reports.length === 0 ? (
-          <Text style={s.muted}>Loading resident reports…</Text>
-        ) : reports.length === 0 ? (
-          <Text style={s.muted}>No resident reports submitted.</Text>
-        ) : reports.map((report, index) => {
-          const busy = busyId === report.id;
-          return (
-            <View key={report.id} style={[s.listItem, index === reports.length - 1 && s.lineLast]}>
-              <View style={s.spread}>
-                <Text style={s.itemTitle}>
-                  {report.category} · {report.reporterName}
-                  {report.reporterRole ? ` (${report.reporterRole})` : ''}
-                </Text>
-                <StatusBadge status={report.status} />
-              </View>
-              <Text style={s.itemBody}>{report.description}</Text>
-              <Text style={s.muted}>{formatPhilippinesDateTime(report.created_at)}</Text>
-              {report.status !== 'resolved' && report.status !== 'closed' && (
-                <View style={s.chipRow}>
-                  {report.status === 'open' && (
-                    <Pressable
-                      accessibilityRole="button"
-                      disabled={busy}
-                      onPress={() => handleStatus(report.id, 'reviewing')}
-                      style={({ pressed }) => [s.secondaryButton, (pressed || busy) && s.buttonPressed]}
-                    >
-                      <Text style={s.secondaryButtonText}>Mark Reviewing</Text>
-                    </Pressable>
-                  )}
-                  <Pressable
-                    accessibilityRole="button"
-                    disabled={busy}
-                    onPress={() => handleStatus(report.id, 'resolved')}
-                    style={({ pressed }) => [s.primaryButton, (pressed || busy) && s.buttonPressed]}
-                  >
-                    <Text style={s.primaryButtonText}>Resolve</Text>
-                  </Pressable>
-                </View>
-              )}
-            </View>
-          );
-        })}
-      </Card>
     </>
   );
 }

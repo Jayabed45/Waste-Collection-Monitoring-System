@@ -15,12 +15,18 @@ truncate table
   public.routes,
   public.residences,
   public.push_tokens,
-  public.reports,
   public.announcements,
   public.trucks,
   public.areas,
   public.profiles
 restart identity cascade;
+
+do $$
+begin
+  if to_regclass('public.reports') is not null then
+    execute 'truncate table public.reports cascade';
+  end if;
+end $$;
 
 delete from auth.users;
 

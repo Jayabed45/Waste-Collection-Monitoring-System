@@ -125,10 +125,6 @@ export default function ResidentProfileScreen() {
       </FormModal>
 
       <Card title="More Resident Tools">
-        <Pressable accessibilityRole="button" onPress={() => router.push('/resident/reports')} style={s.line}>
-          <Text style={s.label}>Reports & Complaints</Text>
-          <Text style={s.link}>Open ›</Text>
-        </Pressable>
         <Pressable accessibilityRole="button" onPress={() => router.push('/resident/history')} style={s.line}>
           <Text style={s.label}>Collection History</Text>
           <Text style={s.link}>Open ›</Text>
